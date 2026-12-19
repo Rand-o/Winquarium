@@ -147,6 +147,118 @@ public sealed class ExitWatcher
     }
 }
 
+// ── VSyncPacer — hardware DWM VSync + 1ms precision frame pacer ───────────────
+
+internal static class VSyncPacer
+{
+    private static readonly object LockObj = new();
+    private static readonly List<ScreensaverForm> Forms = new();
+    private static Thread? _thread;
+    private static volatile bool _running;
+    private static int _explicitTargetFps;
+    private static int _fallbackFps = 60;
+
+    public static void Register(ScreensaverForm form, int explicitTargetFps, int detectedFps)
+    {
+        lock (LockObj)
+        {
+            if (!Forms.Contains(form))
+                Forms.Add(form);
+
+            _explicitTargetFps = explicitTargetFps;
+            _fallbackFps = Math.Max(_fallbackFps, Math.Clamp(detectedFps, 30, 240));
+
+            if (!_running)
+            {
+                _running = true;
+                _thread = new Thread(RunLoop)
+                {
+                    Name = "AquariumVSyncPacer",
+                    IsBackground = true,
+                    Priority = ThreadPriority.AboveNormal,
+                };
+                _thread.Start();
+            }
+        }
+    }
+
+    public static void Unregister(ScreensaverForm form)
+    {
+        lock (LockObj)
+        {
+            Forms.Remove(form);
+            if (Forms.Count == 0)
+            {
+                _running = false;
+                _thread = null;
+            }
+        }
+    }
+
+    private static void RunLoop()
+    {
+        Native.timeBeginPeriod(1);
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            double nextTargetSec = sw.Elapsed.TotalSeconds;
+            bool dwmAvailable = true;
+
+            while (_running)
+            {
+                int explicitFps = _explicitTargetFps;
+                int fallbackFps = _fallbackFps;
+
+                if (explicitFps > 0 || !dwmAvailable)
+                {
+                    int fps = explicitFps > 0 ? Math.Clamp(explicitFps, 30, 240) : fallbackFps;
+                    double interval = 1.0 / fps;
+                    nextTargetSec += interval;
+
+                    double now = sw.Elapsed.TotalSeconds;
+                    if (nextTargetSec < now - interval)
+                        nextTargetSec = now;
+
+                    double remainingMs = (nextTargetSec - now) * 1000.0;
+                    if (remainingMs > 1.5)
+                        Thread.Sleep((int)(remainingMs - 0.5));
+
+                    while (sw.Elapsed.TotalSeconds < nextTargetSec && _running)
+                        Thread.SpinWait(64);
+                }
+                else
+                {
+                    int hr = Native.DwmFlush();
+                    if (hr != 0)
+                    {
+                        dwmAvailable = false;
+                        nextTargetSec = sw.Elapsed.TotalSeconds;
+                        continue;
+                    }
+                }
+
+                if (!_running) break;
+
+                ScreensaverForm[] snapshot;
+                lock (LockObj)
+                {
+                    if (Forms.Count == 0) break;
+                    snapshot = Forms.ToArray();
+                }
+
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    snapshot[i].RequestVSyncRender();
+                }
+            }
+        }
+        finally
+        {
+            Native.timeEndPeriod(1);
+        }
+    }
+}
+
 // ── ScreensaverForm — full-screen per monitor ──────────────────────────────────
 
 public class ScreensaverForm : Form
@@ -155,24 +267,19 @@ public class ScreensaverForm : Form
     readonly ExitWatcher? _exitWatcher;
     readonly int _seed;
     readonly SettingsData _settings;
-    System.Windows.Forms.Timer? _renderTimer;
     System.Windows.Forms.Timer? _displayChangeTimer;
     readonly Stopwatch _renderClock = new();
     double _lastRenderTime;
     volatile bool _closing;
     Scene? _scene;
 
-    // ── Double-buffered publication ──
-    // One bitmap is the last successfully completed frame (front).
-    // The other is the hidden render target. A failed draw is never presented.
-    Bitmap? _bufferA;
-    Bitmap? _bufferB;
-    Graphics? _graphicsA;
-    Graphics? _graphicsB;
-    bool _frontIsA;
-
-    private Bitmap? FrontBuffer => _frontIsA ? _bufferA : _bufferB;
-    private Graphics? RenderGraphics => _frontIsA ? _graphicsB : _graphicsA;
+    // ── Win32 DIB backbuffer + dirty-rectangle incremental rendering ──
+    DibSurface? _backSurface;
+    List<Rectangle> _prevDirty = new(64);
+    List<Rectangle> _currDirty = new(64);
+    bool _needsFullPresent = true;
+    int _renderPending;
+    IntPtr _cachedHandle;
 
     Size _clientSize;
     bool _loaded;
@@ -211,114 +318,115 @@ public class ScreensaverForm : Form
         base.OnLoad(e);
 
         _loaded = true;
+        _cachedHandle = Handle;
 
         InitScene();
 
-        int targetFps = Math.Clamp(
-            _settings.TargetFps > 0
-                ? _settings.TargetFps
-                : DetectRefreshRate(_screen),
-            30,
-            240);
+        int detectedFps = DetectRefreshRate(_screen);
 
         _renderClock.Restart();
         _lastRenderTime = _renderClock.Elapsed.TotalSeconds;
 
-        _renderTimer = new System.Windows.Forms.Timer
-        {
-            Interval = Math.Max(1, 1000 / targetFps)
-        };
-
-        _renderTimer.Tick += RenderTimerTick;
-        _renderTimer.Start();
+        VSyncPacer.Register(this, _settings.TargetFps, detectedFps);
 
         Invalidate();
+    }
+
+    internal void RequestVSyncRender()
+    {
+        if (_closing || _rebuilding) return;
+        IntPtr hwnd = _cachedHandle;
+        if (hwnd == IntPtr.Zero) return;
+
+        if (Interlocked.CompareExchange(ref _renderPending, 1, 0) == 0)
+        {
+            Native.PostMessage(hwnd, Native.WM_APP_RENDER, IntPtr.Zero, IntPtr.Zero);
+        }
     }
 
     private int _consecutiveRenderFailures;
     private DateTime _lastRenderFailureLog = DateTime.MinValue;
 
-    private void RenderTimerTick(object? sender, EventArgs e)
+    private void RenderFrame()
     {
+        Interlocked.Exchange(ref _renderPending, 0);
+
         if (_closing ||
+            _rebuilding ||
             IsDisposed ||
+            !IsHandleCreated ||
             _scene == null ||
-            FrontBuffer == null ||
-            RenderGraphics == null)
+            _backSurface == null)
         {
             return;
         }
 
-        double now =
-            _renderClock.Elapsed.TotalSeconds;
-
-        double elapsed =
-            Math.Clamp(
-                now - _lastRenderTime,
-                0.0,
-                0.05);
-
+        double now = _renderClock.Elapsed.TotalSeconds;
+        double elapsed = Math.Clamp(now - _lastRenderTime, 0.0, 0.05);
         _lastRenderTime = now;
 
         try
         {
             _scene.Update(elapsed);
 
-            /*
-             * Draw only into the hidden buffer. Scene.Draw() may clear or
-             * partially modify it without affecting the visible frame.
-             */
-            Graphics renderGraphics =
-                RenderGraphics;
+            bool fullRedraw = _needsFullPresent;
+            _scene.DrawIncremental(
+                _backSurface,
+                _clientSize,
+                _prevDirty,
+                _currDirty,
+                ref fullRedraw);
 
-            _scene.Draw(
-                renderGraphics,
-                _clientSize);
+            // Present directly to the window DC via native hardware-accelerated BitBlt
+            // copying only the changed dirty rectangles (or full frame on first/resized frame).
+            IntPtr hdcWindow = Native.GetDC(Handle);
+            if (hdcWindow != IntPtr.Zero)
+            {
+                try
+                {
+                    if (fullRedraw)
+                    {
+                        _backSurface.BlitTo(hdcWindow, 0, 0, _clientSize.Width, _clientSize.Height);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < _prevDirty.Count; i++)
+                        {
+                            Rectangle r = _prevDirty[i];
+                            _backSurface.BlitTo(hdcWindow, r.X, r.Y, r.Width, r.Height);
+                        }
+                        for (int i = 0; i < _currDirty.Count; i++)
+                        {
+                            Rectangle r = _currDirty[i];
+                            _backSurface.BlitTo(hdcWindow, r.X, r.Y, r.Width, r.Height);
+                        }
+                    }
+                }
+                finally
+                {
+                    Native.ReleaseDC(Handle, hdcWindow);
+                }
+            }
 
-            /*
-             * Publish only after the complete frame succeeds.
-             * Timer Tick and OnPaint run on the same UI thread, so this
-             * boolean swap is safe.
-             */
-            _frontIsA = !_frontIsA;
-
+            // Swap dirty-rect lists with zero heap allocations
+            (_prevDirty, _currDirty) = (_currDirty, _prevDirty);
+            _needsFullPresent = false;
             _consecutiveRenderFailures = 0;
-
-            Invalidate();
         }
         catch (Exception exception)
         {
             _consecutiveRenderFailures++;
 
-            /*
-             * Avoid writing the same large exception hundreds of times per
-             * second, but retain enough information to diagnose the failure.
-             */
-            if ((DateTime.UtcNow - _lastRenderFailureLog)
-                    .TotalSeconds >= 1.0)
+            if ((DateTime.UtcNow - _lastRenderFailureLog).TotalSeconds >= 1.0)
             {
-                _lastRenderFailureLog =
-                    DateTime.UtcNow;
-
-                AppLog.Log(
-                    $"Render failure #{_consecutiveRenderFailures}:" +
-                    Environment.NewLine +
-                    exception);
+                _lastRenderFailureLog = DateTime.UtcNow;
+                AppLog.Log($"Render failure #{_consecutiveRenderFailures}:{Environment.NewLine}{exception}");
             }
 
-            /*
-             * Do not swap buffers.
-             * Do not call InitScene().
-             * Do not invalidate.
-             *
-             * The last successfully completed frame remains visible.
-             */
             if (_consecutiveRenderFailures >= 300)
             {
-                AppLog.Log(
-                    "Rendering suspended after 300 consecutive failures.");
-
-                _renderTimer?.Stop();
+                AppLog.Log("Rendering suspended after 300 consecutive failures.");
+                VSyncPacer.Unregister(this);
             }
         }
     }
@@ -416,71 +524,30 @@ public class ScreensaverForm : Form
 
         CreateRenderResources(_clientSize);
 
-        /*
-         * Render into buffer B. Buffer A remains the opaque black fallback.
-         * Publish B only if the entire draw succeeds.
-         */
-        _scene.Update(0.0);
-        _scene.Draw(_graphicsB!, _clientSize);
+        _prevDirty.Clear();
+        _currDirty.Clear();
+        _needsFullPresent = true;
 
-        _frontIsA = false;
+        _scene.Update(0.0);
+        bool full = true;
+        _scene.DrawIncremental(_backSurface!, _clientSize, _prevDirty, _currDirty, ref full);
+        (_prevDirty, _currDirty) = (_currDirty, _prevDirty);
     }
 
     private void DisposeRenderResources()
     {
-        // Graphics must be disposed before their bitmaps.
-        _graphicsA?.Dispose();
-        _graphicsA = null;
-
-        _graphicsB?.Dispose();
-        _graphicsB = null;
-
-        _bufferA?.Dispose();
-        _bufferA = null;
-
-        _bufferB?.Dispose();
-        _bufferB = null;
-    }
-
-    private static void ConfigureGraphics(Graphics graphics)
-    {
-        graphics.CompositingMode = CompositingMode.SourceOver;
-        graphics.CompositingQuality = CompositingQuality.HighSpeed;
-        graphics.InterpolationMode = InterpolationMode.Bilinear;
-        graphics.PixelOffsetMode = PixelOffsetMode.Half;
-        graphics.SmoothingMode = SmoothingMode.None;
+        _backSurface?.Dispose();
+        _backSurface = null;
     }
 
     private void CreateRenderResources(Size size)
     {
         DisposeRenderResources();
 
-        _bufferA = new Bitmap(
-            size.Width,
-            size.Height,
-            PixelFormat.Format32bppPArgb);
-
-        _bufferB = new Bitmap(
-            size.Width,
-            size.Height,
-            PixelFormat.Format32bppPArgb);
-
-        _graphicsA = Graphics.FromImage(_bufferA);
-        _graphicsB = Graphics.FromImage(_bufferB);
-
-        ConfigureGraphics(_graphicsA);
-        ConfigureGraphics(_graphicsB);
-
-        // Establish safe opaque contents in both buffers.
-        _graphicsA.CompositingMode = CompositingMode.SourceCopy;
-        _graphicsA.Clear(Color.Black);
-        _graphicsA.CompositingMode = CompositingMode.SourceOver;
-
-        _graphicsB.CompositingMode = CompositingMode.SourceCopy;
-        _graphicsB.Clear(Color.Black);
-        _graphicsB.CompositingMode = CompositingMode.SourceOver;
-
-        _frontIsA = true;
+        _backSurface = new DibSurface(size.Width, size.Height);
+        _backSurface.Graphics.CompositingMode = CompositingMode.SourceCopy;
+        _backSurface.Graphics.Clear(Color.Black);
+        _backSurface.Graphics.CompositingMode = CompositingMode.SourceOver;
     }
 
     protected override void OnSizeChanged(EventArgs e)
@@ -518,42 +585,25 @@ public class ScreensaverForm : Form
 
         _rebuilding = true;
 
-        bool timerWasRunning =
-            _renderTimer?.Enabled == true;
-
         try
         {
-            _renderTimer?.Stop();
+            AppLog.Log($"Rebuilding scene: {reason}.");
 
-            AppLog.Log(
-                $"Rebuilding scene: {reason}.");
-
+            _cachedHandle = Handle;
             InitScene();
 
-            _lastRenderTime =
-                _renderClock.Elapsed.TotalSeconds;
-
+            _lastRenderTime = _renderClock.Elapsed.TotalSeconds;
             _consecutiveRenderFailures = 0;
 
             Invalidate();
         }
         catch (Exception exception)
         {
-            AppLog.Log(
-                $"Scene rebuild failed ({reason}):" +
-                Environment.NewLine +
-                exception);
+            AppLog.Log($"Scene rebuild failed ({reason}):{Environment.NewLine}{exception}");
         }
         finally
         {
             _rebuilding = false;
-
-            if (timerWasRunning &&
-                !_closing &&
-                !IsDisposed)
-            {
-                _renderTimer?.Start();
-            }
         }
     }
 
@@ -564,56 +614,49 @@ public class ScreensaverForm : Form
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        Bitmap? completedFrame = FrontBuffer;
+        DibSurface? surface = _backSurface;
 
-        if (completedFrame == null)
+        if (surface == null)
         {
             e.Graphics.Clear(Color.Black);
             return;
         }
 
-        e.Graphics.ResetTransform();
-        e.Graphics.ResetClip();
+        Rectangle clip = e.ClipRectangle;
+        int x = Math.Max(0, clip.X);
+        int y = Math.Max(0, clip.Y);
+        int w = Math.Min(surface.Width - x, clip.Right - x);
+        int h = Math.Min(surface.Height - y, clip.Bottom - y);
+        if (w <= 0 || h <= 0) return;
 
-        /*
-         * The frame is opaque and covers the entire client area.
-         * Copy it directly 1:1 without DPI scaling or a black intermediate clear.
-         */
-        e.Graphics.CompositingMode =
-            CompositingMode.SourceCopy;
-        e.Graphics.CompositingQuality =
-            CompositingQuality.HighSpeed;
-        e.Graphics.InterpolationMode =
-            InterpolationMode.NearestNeighbor;
-
-        e.Graphics.DrawImage(
-            completedFrame,
-            0,
-            0,
-            completedFrame.Width,
-            completedFrame.Height);
+        IntPtr targetHdc = e.Graphics.GetHdc();
+        try
+        {
+            surface.BlitTo(targetHdc, x, y, w, h);
+        }
+        finally
+        {
+            e.Graphics.ReleaseHdc(targetHdc);
+        }
     }
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == Native.WM_DISPLAYCHANGE)
+        if ((uint)m.Msg == Native.WM_APP_RENDER)
         {
-            AppLog.Log(
-                "WM_DISPLAYCHANGE received; scheduling rebuild.");
+            RenderFrame();
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        else if (m.Msg == Native.WM_DISPLAYCHANGE)
+        {
+            AppLog.Log("WM_DISPLAYCHANGE received; scheduling rebuild.");
 
-            _displayChangeTimer ??=
-                new System.Windows.Forms.Timer
-                {
-                    Interval = 750
-                };
+            _displayChangeTimer ??= new System.Windows.Forms.Timer { Interval = 750 };
 
             _displayChangeTimer.Stop();
-            _displayChangeTimer.Tick -=
-                DisplayChangeTimerTick;
-
-            _displayChangeTimer.Tick +=
-                DisplayChangeTimerTick;
-
+            _displayChangeTimer.Tick -= DisplayChangeTimerTick;
+            _displayChangeTimer.Tick += DisplayChangeTimerTick;
             _displayChangeTimer.Start();
 
             m.Result = IntPtr.Zero;
@@ -645,7 +688,7 @@ public class ScreensaverForm : Form
 
         _closing = true;
 
-        _renderTimer?.Stop();
+        VSyncPacer.Unregister(this);
         _displayChangeTimer?.Stop();
 
         _exitWatcher?.RemoveQuit(OnQuit);
@@ -688,9 +731,16 @@ public class ScreensaverForm : Form
         base.OnFormClosing(e);
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        _cachedHandle = Handle;
+    }
+
     protected override void OnHandleDestroyed(
         EventArgs e)
     {
+        _cachedHandle = IntPtr.Zero;
         AppLog.Log(
             $"ScreensaverForm handle destroyed. " +
             $"RecreatingHandle={RecreatingHandle}, " +
@@ -704,16 +754,9 @@ public class ScreensaverForm : Form
         if (disposing)
         {
             _closing = true;
+            _cachedHandle = IntPtr.Zero;
 
-            if (_renderTimer != null)
-            {
-                _renderTimer.Stop();
-                _renderTimer.Tick -=
-                    RenderTimerTick;
-
-                _renderTimer.Dispose();
-                _renderTimer = null;
-            }
+            VSyncPacer.Unregister(this);
 
             if (_displayChangeTimer != null)
             {

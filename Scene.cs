@@ -28,8 +28,8 @@ public sealed class Scene : IDisposable
     private Rectangle _virtualBounds;
     private Rectangle _viewportBounds;
 
-    // Per-scene static background cache (water gradient + reefs).
-    private Bitmap? _staticBackground;
+    // Per-scene static background cache (water gradient + reefs) backed by a Win32 DIB section.
+    private DibSurface? _staticBackground;
     private Size _staticBackgroundSize;
     private readonly Matrix _scratchMatrix = new();
 
@@ -125,7 +125,7 @@ public sealed class Scene : IDisposable
          * area, so SourceCopy overwrites every pixel without a separate Clear.
          */
         graphics.CompositingMode = CompositingMode.SourceCopy;
-        graphics.DrawImageUnscaled(_staticBackground!, 0, 0);
+        graphics.DrawImageUnscaled(_staticBackground!.Bitmap, 0, 0);
 
         graphics.CompositingMode = CompositingMode.SourceOver;
 
@@ -151,63 +151,113 @@ public sealed class Scene : IDisposable
         }
     }
 
-    private void EnsureStaticBackground(Size clientSize)
+    /// <summary>
+    /// High-performance incremental frame renderer for full-screen / 4K / high-refresh displays.
+    /// Restores only the previous frame's dirty rectangles from the cached static background DIB
+    /// via native Win32 BitBlt, renders moving fish and bubbles into backSurface, and populates
+    /// currDirty with the new sprite bounding rectangles.
+    /// </summary>
+    internal void DrawIncremental(
+        DibSurface backSurface,
+        Size clientSize,
+        List<Rectangle> prevDirty,
+        List<Rectangle> currDirty,
+        ref bool forceFullRedraw)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (clientSize.Width <= 0 || clientSize.Height <= 0) return;
+
+        bool bgRebuilt = EnsureStaticBackground(clientSize);
+        if (bgRebuilt)
+            forceFullRedraw = true;
+
+        currDirty.Clear();
+
+        if (forceFullRedraw)
+        {
+            backSurface.BlitFrom(_staticBackground!, 0, 0, clientSize.Width, clientSize.Height);
+        }
+        else
+        {
+            for (int i = 0; i < prevDirty.Count; i++)
+            {
+                Rectangle r = prevDirty[i];
+                backSurface.BlitFrom(_staticBackground!, r.X, r.Y, r.Width, r.Height);
+            }
+        }
+
+        Rectangle virtualBounds, viewportBounds;
+        float offsetX, offsetY;
+        if (_localScene)
+        {
+            virtualBounds = new Rectangle(0, 0, clientSize.Width, clientSize.Height);
+            viewportBounds = virtualBounds;
+            offsetX = 0f;
+            offsetY = 0f;
+        }
+        else
+        {
+            virtualBounds = _virtualBounds;
+            viewportBounds = _viewportBounds;
+            offsetX = -viewportBounds.Left;
+            offsetY = -viewportBounds.Top;
+        }
+
+        Graphics graphics = backSurface.Graphics;
+        graphics.ResetTransform();
+        graphics.ResetClip();
+        graphics.CompositingMode = CompositingMode.SourceOver;
+        graphics.CompositingQuality = CompositingQuality.HighSpeed;
+        graphics.InterpolationMode = InterpolationMode.Bilinear;
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+        graphics.SmoothingMode = SmoothingMode.None;
+
+        float viewportScale = Math.Clamp(clientSize.Height / 1080f, 0.5f, 3.0f);
+        float time = _world.GetCurrentTime();
+        Rectangle localBounds = new(0, 0, clientSize.Width, clientSize.Height);
+
+        _world.DrawFish(graphics, virtualBounds, viewportBounds, _scratchMatrix,
+            offsetX: offsetX, offsetY: offsetY, alpha: 1.0f,
+            dirtyRects: currDirty, clientBounds: localBounds);
+        graphics.ResetTransform();
+
+        _world.DrawBubbles(graphics, localBounds, viewportScale, time, dirtyRects: currDirty);
+    }
+
+    private bool EnsureStaticBackground(Size clientSize)
     {
         Size validSize = EnsureValidSize(clientSize);
 
         if (_staticBackground != null &&
             _staticBackgroundSize == validSize)
         {
-            return;
+            return false;
         }
 
-        Bitmap newBackground = new(
-            validSize.Width,
-            validSize.Height,
-            PixelFormat.Format32bppPArgb);
+        DibSurface newBackground = new(validSize.Width, validSize.Height);
+        Graphics g = newBackground.Graphics;
 
-        using (Graphics g = Graphics.FromImage(newBackground))
-        {
-            /*
-             * First establish an opaque base. This guarantees that the
-             * cached background can never expose the desktop.
-             */
-            g.CompositingMode = CompositingMode.SourceCopy;
-            g.Clear(Color.Black);
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.Clear(Color.Black);
 
-            /*
-             * Everything drawn after the opaque base must use SourceOver.
-             * Transparent glow and reef pixels then preserve the water
-             * underneath instead of punching transparent holes in it.
-             */
-            g.CompositingMode = CompositingMode.SourceOver;
-            g.CompositingQuality = CompositingQuality.HighSpeed;
-            g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.CompositingQuality = CompositingQuality.HighSpeed;
+        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            Rectangle localBounds = new(
-                0,
-                0,
-                validSize.Width,
-                validSize.Height);
+        Rectangle localBounds = new(0, 0, validSize.Width, validSize.Height);
 
-            SharedAquarium.DrawWaterBackground(
-                g,
-                localBounds);
+        SharedAquarium.DrawWaterBackground(g, localBounds);
+        SharedAquarium.DrawReefBackground(g, SpriteAtlas.Instance, localBounds);
 
-            SharedAquarium.DrawReefBackground(
-                g,
-                SpriteAtlas.Instance,
-                localBounds);
-        }
-
-        Bitmap? oldBackground = _staticBackground;
+        DibSurface? oldBackground = _staticBackground;
 
         _staticBackground = newBackground;
         _staticBackgroundSize = validSize;
 
         oldBackground?.Dispose();
+        return true;
     }
 
     private static Size EnsureValidSize(Size size) => new(Math.Max(1, size.Width), Math.Max(1, size.Height));
@@ -272,8 +322,8 @@ internal sealed class SharedAquarium
                 ? 0.75f + effectiveSpeed * 8f
                 : 1.20f + effectiveSpeed * 14f;
             float margin = species.IsStingray ? 0.19f : 0.14f;
-            float bobFrequency = species.IsStingray ? 0.40f : 0.72f;
-            float bobAmount = species.IsStingray ? 0.008f : 0.012f;
+            float bobFrequency = species.IsStingray ? 0.16f : 0.24f;
+            float bobAmount = species.IsStingray ? 0.008f : 0.011f;
 
             _fish[i] = new FishActor(species, entryOffset, cyclePeriod, swimDuration, effectiveSpeed,
                 cfg.Scale * scaleVariation, depth, random.NextSingle() * MathF.Tau, pathSeed,
@@ -311,7 +361,8 @@ internal sealed class SharedAquarium
 
     /// <summary>Draw fish only — applies viewport offset and frustum culling without GraphicsState allocations.</summary>
     public void DrawFish(Graphics graphics, Rectangle virtualBounds, Rectangle viewportBounds,
-        Matrix scratchMatrix, float offsetX, float offsetY, float alpha)
+        Matrix scratchMatrix, float offsetX, float offsetY, float alpha,
+        List<Rectangle>? dirtyRects = null, Rectangle clientBounds = default)
     {
         float prevSimTime, currSimTime;
         lock (_advanceLock)
@@ -324,7 +375,8 @@ internal sealed class SharedAquarium
         float viewportHeight = viewportBounds.Height;
         float viewportScale = Math.Clamp(viewportHeight / 1080f, 0.5f, 3.0f);
 
-        DrawFishLayer(graphics, virtualBounds, viewportBounds, scratchMatrix, offsetX, offsetY, viewportScale, time);
+        DrawFishLayer(graphics, virtualBounds, viewportBounds, scratchMatrix, offsetX, offsetY, viewportScale, time,
+            dirtyRects, clientBounds);
     }
 
     // ── Public static background drawing methods ──
@@ -374,7 +426,8 @@ internal sealed class SharedAquarium
     }
 
     private void DrawFishLayer(Graphics graphics, Rectangle world, Rectangle viewportBounds,
-        Matrix scratchMatrix, float offsetX, float offsetY, float viewportScale, float time)
+        Matrix scratchMatrix, float offsetX, float offsetY, float viewportScale, float time,
+        List<Rectangle>? dirtyRects = null, Rectangle clientBounds = default)
     {
         float vpLeft = viewportBounds.Left;
         float vpRight = viewportBounds.Right;
@@ -411,7 +464,7 @@ internal sealed class SharedAquarium
             if (normalizedX < -fish.Margin - 0.01f || normalizedX > 1f + fish.Margin + 0.01f) continue;
 
             float bob = MathF.Sin(time * fish.BobFrequency + fish.Phase) * fish.BobAmount
-                      + MathF.Sin(time * 0.21f + fish.Phase * 1.7f) * 0.007f;
+                      + MathF.Sin(time * 0.11f + fish.Phase * 1.7f) * 0.005f;
             float yAngle = yDrift * swimProgress;
 
             float x = world.Left + normalizedX * world.Width;
@@ -442,8 +495,19 @@ internal sealed class SharedAquarium
                 ? fish.Species.FramesFlipped[frame0]
                 : fish.Species.Frames[frame0];
 
-            // Swim angle: use the configured global swim angle, clamped by yDrift direction
-            float swimAngleDeg = MathF.Sign(yDrift) * (_swimAngleRad * (180f / MathF.PI)) * MathF.Min(MathF.Abs(yDrift), 1.0f);
+            // Compute exact instantaneous trajectory velocity (px/s) including diagonal drift and lazy wave
+            float vxMag = ((1f + fish.Margin * 2f) / fish.SwimDuration) * world.Width;
+            float dbobDt = MathF.Cos(time * fish.BobFrequency + fish.Phase) * fish.BobFrequency * fish.BobAmount
+                         + MathF.Cos(time * 0.11f + fish.Phase * 1.7f) * 0.11f * 0.005f;
+            float vy = ((yDrift / fish.SwimDuration) + dbobDt) * world.Height;
+
+            float pitchDeg = MathF.Atan2(vy, MathF.Max(1f, vxMag)) * (180f / MathF.PI);
+            float maxPitchDeg = MathF.Max(15f, _swimAngleRad * (180f / MathF.PI));
+            pitchDeg = Math.Clamp(pitchDeg, -maxPitchDeg, maxPitchDeg);
+
+            // GDI+ positive Rotate() is clockwise: +pitch pitches a right-facing nose down,
+            // while -pitch pitches a left-facing nose down.
+            float swimAngleDeg = movesRight ? pitchDeg : -pitchDeg;
 
             float drawX = x + offsetX;
             float drawY = y + offsetY;
@@ -456,6 +520,13 @@ internal sealed class SharedAquarium
                     transformDirty = false;
                 }
                 graphics.DrawImage(sprite0, drawX - width * 0.5f, drawY - height * 0.5f, width, height);
+
+                if (dirtyRects != null)
+                {
+                    AddClampedRect(dirtyRects, clientBounds,
+                        drawX - width * 0.5f - 2f, drawY - height * 0.5f - 2f,
+                        width + 4f, height + 4f);
+                }
             }
             else
             {
@@ -465,6 +536,17 @@ internal sealed class SharedAquarium
                 graphics.Transform = scratchMatrix;
                 transformDirty = true;
                 graphics.DrawImage(sprite0, -width * 0.5f, -height * 0.5f, width, height);
+
+                if (dirtyRects != null)
+                {
+                    float rad = MathF.Abs(swimAngleDeg) * (MathF.PI / 180f);
+                    float cos = MathF.Cos(rad);
+                    float sin = MathF.Sin(rad);
+                    float halfW = (width * cos + height * sin) * 0.5f + 3f;
+                    float halfH = (width * sin + height * cos) * 0.5f + 3f;
+                    AddClampedRect(dirtyRects, clientBounds,
+                        drawX - halfW, drawY - halfH, halfW * 2f, halfH * 2f);
+                }
             }
         }
 
@@ -472,6 +554,16 @@ internal sealed class SharedAquarium
         {
             graphics.ResetTransform();
         }
+    }
+
+    private static void AddClampedRect(List<Rectangle> list, Rectangle bounds, float x, float y, float w, float h)
+    {
+        int x0 = Math.Max(bounds.Left, (int)MathF.Floor(x));
+        int y0 = Math.Max(bounds.Top, (int)MathF.Floor(y));
+        int x1 = Math.Min(bounds.Right, (int)MathF.Ceiling(x + w));
+        int y1 = Math.Min(bounds.Bottom, (int)MathF.Ceiling(y + h));
+        if (x1 > x0 && y1 > y0)
+            list.Add(new Rectangle(x0, y0, x1 - x0, y1 - y0));
     }
 
     private static float HashFloat(int seed)
@@ -485,54 +577,87 @@ internal sealed class SharedAquarium
         return (x & 0x7FFFFFFFu) / (float)0x7FFFFFFFu;
     }
 
-    public void DrawBubbles(Graphics graphics, Rectangle viewport, float viewportScale, float time)
+    public void DrawBubbles(Graphics graphics, Rectangle viewport, float viewportScale, float time,
+        List<Rectangle>? dirtyRects = null)
     {
         float referenceHeight = viewport.Height;
         float viewportLeft = viewport.Left;
         float viewportTop = viewport.Top;
         float viewportWidth = viewport.Width;
 
-        foreach (BubbleEmitter emitter in _bubbleEmitters)
+        // Render bubbles with crisp NearestNeighbor pixel art and Win95 pixel-grid snapping
+        // so they match the retro pixelated fish and coral reefs instead of smooth modern blurring.
+        InterpolationMode prevInterp = graphics.InterpolationMode;
+        PixelOffsetMode prevOffset = graphics.PixelOffsetMode;
+        graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+        graphics.PixelOffsetMode = PixelOffsetMode.None;
+
+        int pixelStep = Math.Max(1, (int)MathF.Round(viewportScale * 1.5f));
+        float bubbleTime = MathF.Floor(time * 24f) / 24f;
+
+        try
         {
-            if (!emitter.Enabled) continue;
-
-            // Advance emission: spawn new bubbles if it's time and cap not reached
-            emitter.AdvanceEmission(time);
-
-            // Purge expired bubbles in-place (no allocations)
-            emitter.PurgeExpired(time);
-
-            // Draw active bubbles
-            for (int i = 0; i < emitter.Count; i++)
+            foreach (BubbleEmitter emitter in _bubbleEmitters)
             {
-                ref Bubble bubble = ref emitter[i];
+                if (!emitter.Enabled) continue;
 
-                // Compute float progress from spawn time
-                float floatProgress = (time - bubble.SpawnTime) / bubble.Duration;
+                // Advance emission: spawn new bubbles if it's time and cap not reached
+                emitter.AdvanceEmission(time);
 
-                // Diameter with growth: 0.85x at spawn to 1.2x at exit
-                float diameterAt1080p = bubble.SizeAt1080p * (0.85f + floatProgress * 0.35f);
-                float diameter = Math.Max(3f, diameterAt1080p * viewportScale);
+                // Purge expired bubbles in-place (no allocations)
+                emitter.PurgeExpired(time);
 
-                // Horizontal position with sway — relative to this viewport (each screen independently)
-                float sway = MathF.Sin(time * 1.75f + bubble.SwayPhase) * referenceHeight * 0.008f;
-                float halfDiam = diameter * 0.5f;
-                float x = Math.Clamp(viewportLeft + (emitter.X * 0.01f) * viewportWidth + sway,
-                    viewportLeft + halfDiam, viewportLeft + viewportWidth - halfDiam);
+                // Draw active bubbles
+                for (int i = 0; i < emitter.Count; i++)
+                {
+                    ref Bubble bubble = ref emitter[i];
 
-                // Vertical position: linear rise from emitter Y to top of screen
-                float startY = viewportTop + (emitter.Y * 0.01f) * referenceHeight;
-                float y = startY - floatProgress * referenceHeight;
+                    // Compute float progress from quantized retro bubble time
+                    float floatProgress = Math.Clamp((bubbleTime - bubble.SpawnTime) / bubble.Duration, 0f, 1.05f);
 
-                DrawBubble(graphics, x, y, diameter);
+                    // Diameter with growth snapped cleanly to even pixelStep multiples to prevent shimmer
+                    float diameterAt1080p = bubble.SizeAt1080p * (0.85f + floatProgress * 0.35f);
+                    int rawDiam = Math.Max(4, (int)MathF.Round(diameterAt1080p * viewportScale));
+                    int diamStep = pixelStep * 2;
+                    int snappedDiam = Math.Max(diamStep, ((rawDiam + pixelStep) / diamStep) * diamStep);
+
+                    // Horizontal position with sway — snapped to Win95 pixel grid
+                    float sway = MathF.Sin(bubbleTime * 1.75f + bubble.SwayPhase) * referenceHeight * 0.008f;
+                    float halfDiam = snappedDiam * 0.5f;
+                    float rawX = Math.Clamp(viewportLeft + (emitter.X * 0.01f) * viewportWidth + sway,
+                        viewportLeft + halfDiam, viewportLeft + viewportWidth - halfDiam);
+
+                    // Vertical position: linear rise from emitter Y to top of screen, snapped to pixel grid
+                    float startY = viewportTop + (emitter.Y * 0.01f) * referenceHeight;
+                    float rawY = startY - floatProgress * referenceHeight;
+
+                    int snappedX = (int)MathF.Round(rawX / pixelStep) * pixelStep;
+                    int snappedY = (int)MathF.Round(rawY / pixelStep) * pixelStep;
+
+                    DrawBubble(graphics, snappedX, snappedY, snappedDiam);
+
+                    if (dirtyRects != null)
+                    {
+                        AddClampedRect(dirtyRects, viewport,
+                            snappedX - halfDiam - 2f, snappedY - halfDiam - 2f,
+                            snappedDiam + 4f, snappedDiam + 4f);
+                    }
+                }
             }
+        }
+        finally
+        {
+            graphics.InterpolationMode = prevInterp;
+            graphics.PixelOffsetMode = prevOffset;
         }
     }
 
-    private void DrawBubble(Graphics graphics, float x, float y, float diameter)
+    private void DrawBubble(Graphics graphics, int x, int y, int diameter)
     {
         Bitmap sprite = _atlas.GetBubbleForDiameter(diameter);
-        graphics.DrawImage(sprite, x - diameter * 0.5f, y - diameter * 0.5f, diameter, diameter);
+        int left = x - (diameter >> 1);
+        int top = y - (diameter >> 1);
+        graphics.DrawImage(sprite, left, top, diameter, diameter);
     }
 
     private static float PositiveModulo(float value, float modulus)
