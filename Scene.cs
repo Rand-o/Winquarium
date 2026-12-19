@@ -137,6 +137,7 @@ public sealed class Scene : IDisposable
         if (_localScene)
         {
             _world.DrawFish(graphics, virtualBounds, viewportBounds, _scratchMatrix, offsetX: 0f, offsetY: 0f, alpha: 1.0f);
+            _world.DrawAnemoneAndClownfish(graphics, new Rectangle(0, 0, clientSize.Width, clientSize.Height), _scratchMatrix, viewportScale, time);
             _world.DrawBubbles(graphics, new Rectangle(0, 0, clientSize.Width, clientSize.Height), viewportScale, time);
         }
         else
@@ -146,8 +147,11 @@ public sealed class Scene : IDisposable
                 offsetX: -viewportBounds.Left, offsetY: -viewportBounds.Top, alpha: 1.0f);
             graphics.ResetTransform();
 
+            Rectangle localBounds = new(0, 0, clientSize.Width, clientSize.Height);
+            _world.DrawAnemoneAndClownfish(graphics, localBounds, _scratchMatrix, viewportScale, time);
+
             // Bubbles use client-local coords (0,0) to (clientSize) — per-screen, like reefs
-            _world.DrawBubbles(graphics, new Rectangle(0, 0, clientSize.Width, clientSize.Height), viewportScale, time);
+            _world.DrawBubbles(graphics, localBounds, viewportScale, time);
         }
     }
 
@@ -221,6 +225,9 @@ public sealed class Scene : IDisposable
             dirtyRects: currDirty, clientBounds: localBounds);
         graphics.ResetTransform();
 
+        _world.DrawAnemoneAndClownfish(graphics, localBounds, _scratchMatrix, viewportScale, time, dirtyRects: currDirty);
+        graphics.ResetTransform();
+
         _world.DrawBubbles(graphics, localBounds, viewportScale, time, dirtyRects: currDirty);
     }
 
@@ -283,11 +290,13 @@ internal sealed class SharedAquarium
     private readonly FishActor[] _fish;
     private readonly BubbleEmitter[] _bubbleEmitters;
     private readonly float _swimAngleRad;
+    private readonly int _clownfishSeed;
 
     public SharedAquarium(int seed, SettingsData settings)
     {
         SpriteAtlas atlas = SpriteAtlas.Instance;
         _atlas = atlas;
+        _clownfishSeed = seed;
         var random = new Random(seed);
         _swimAngleRad = MathF.PI / 180f * Math.Clamp(settings.SwimAngle, SettingsData.SwimAngleMin, SettingsData.SwimAngleMax);
 
@@ -577,6 +586,226 @@ internal sealed class SharedAquarium
         return (x & 0x7FFFFFFFu) / (float)0x7FFFFFFFu;
     }
 
+    /// <summary>
+    /// Draws the swaying sea anemone nestled into the bottom-left reef and the
+    /// bonded clownfish pair that hang out in its fronds and periodically swim
+    /// together across the tank to explore the right reef and return home.
+    /// </summary>
+    public void DrawAnemoneAndClownfish(
+        Graphics graphics,
+        Rectangle localBounds,
+        Matrix scratchMatrix,
+        float viewportScale,
+        float time,
+        List<Rectangle>? dirtyRects = null)
+    {
+        if (localBounds.Width <= 0 || localBounds.Height <= 0) return;
+
+        float leftScale = MathF.Min(1.35f, localBounds.Height * 0.47f / _atlas.ReefLeft.Height);
+        float leftWidth = _atlas.ReefLeft.Width * leftScale;
+        float leftHeight = _atlas.ReefLeft.Height * leftScale;
+
+        float rightScale = MathF.Min(1.35f, localBounds.Height * 0.45f / _atlas.ReefRight.Height);
+        float rightWidth = _atlas.ReefRight.Width * rightScale;
+        float rightHeight = _atlas.ReefRight.Height * rightScale;
+
+        // 1. Swaying sea anemone anchored flush into the bottom edge of the scene on the left reef
+        float anemCenterX = localBounds.Left + leftWidth * 0.42f;
+        float anemH = leftHeight * 0.56f;
+        float anemBaseY = localBounds.Bottom + anemH * 0.14f;
+        float anemW = anemH;
+
+        Bitmap[] anemFrames = _atlas.AnemoneFrames;
+        if (anemFrames.Length > 0)
+        {
+            int frameIdx = (int)MathF.Floor(time * 0.18f * anemFrames.Length) % anemFrames.Length;
+            if (frameIdx < 0) frameIdx += anemFrames.Length;
+            Bitmap anemBmp = anemFrames[frameIdx];
+            anemW = anemH * (anemBmp.Width / (float)Math.Max(1, anemBmp.Height));
+            float drawX = anemCenterX - anemW * 0.5f;
+            float drawY = anemBaseY - anemH;
+
+            graphics.DrawImage(anemBmp, drawX, drawY, anemW, anemH);
+            if (dirtyRects != null)
+                AddClampedRect(dirtyRects, localBounds, drawX - 2f, drawY - 2f, anemW + 4f, anemH + 4f);
+        }
+
+        // 2. Bonded clownfish pair (hangs around anemone, periodically strolls to right reef together)
+        float homeX = anemCenterX + anemW * 0.05f;
+        float homeY = anemBaseY - anemH * 0.72f;
+        float destX = localBounds.Right - rightWidth * 0.56f;
+        float destY = localBounds.Bottom - rightHeight * 0.55f;
+        float arcLift = localBounds.Height * 0.14f;
+
+        if (_atlas.Clownfish1 != null)
+        {
+            DrawBondedClownfish(graphics, scratchMatrix, _atlas.Clownfish1,
+                localBounds, homeX, homeY, destX, destY, anemW, anemH, arcLift,
+                widthPx: 64f * viewportScale, time: time, scheduleSeed: _clownfishSeed, pairLagSec: 0f,
+                personalPhase: 0f, offsetY: -8f * viewportScale, dirtyRects: dirtyRects);
+        }
+
+        if (_atlas.Clownfish2 != null)
+        {
+            DrawBondedClownfish(graphics, scratchMatrix, _atlas.Clownfish2,
+                localBounds, homeX, homeY, destX, destY, anemW, anemH, arcLift,
+                widthPx: 58f * viewportScale, time: time, scheduleSeed: _clownfishSeed, pairLagSec: 0.95f,
+                personalPhase: 2.3f, offsetY: 9f * viewportScale, dirtyRects: dirtyRects);
+        }
+    }
+
+    private static float HashUnit(int index, int seed)
+    {
+        unchecked
+        {
+            uint h = (uint)(index * 374761393) ^ (uint)(seed * 668265263);
+            h = (h ^ (h >> 13)) * 1274126177u;
+            h ^= h >> 16;
+            return (h & 0x00FFFFFFu) / (float)0x01000000u;
+        }
+    }
+
+    private static (float x, float y) EvaluateClownfishPairPath(
+        float t, int scheduleSeed, float homeX, float homeY, float destX, float destY,
+        float anemW, float anemH, float arcLift, float personalPhase, float personalOffsetY)
+    {
+        const float tripOutDur = 24f;
+        const float tripBackDur = 24f;
+
+        // Deterministic per-cycle wait time (~1.4 to ~3.9 minutes) so trips feel spontaneous
+        // while keeping both clownfish in lockstep and derivatives smooth across every transition.
+        float safeT = MathF.Max(0f, t);
+        float cycleStart = 0f;
+        float homeDur = 110f;
+        float visitDur = 8f;
+        float cycleLen = homeDur + tripOutDur + visitDur + tripBackDur;
+
+        for (int k = 0; k < 10000; k++)
+        {
+            homeDur = 85f + HashUnit(k * 2, scheduleSeed) * 150f;
+            visitDur = 6f + HashUnit(k * 2 + 1, scheduleSeed) * 5f;
+            cycleLen = homeDur + tripOutDur + visitDur + tripBackDur;
+            if (safeT < cycleStart + cycleLen)
+                break;
+            cycleStart += cycleLen;
+        }
+
+        float phaseT = safeT - cycleStart;
+        float homeEnd = homeDur;
+        float tripOutEnd = homeEnd + tripOutDur;
+        float visitEnd = tripOutEnd + visitDur;
+
+        // Gentle relaxed personal weave around the pair's shared anchor
+        float weaveX = MathF.Sin(t * 0.36f + personalPhase) * anemW * 0.18f;
+        float weaveY = MathF.Sin(t * 0.68f + personalPhase * 1.3f) * anemH * 0.12f + personalOffsetY;
+
+        if (phaseT < homeEnd)
+        {
+            // Hang out and weave lazily around the swaying anemone crown (smooth 4s ease at arrival/departure)
+            float edge = MathF.Min(1f, MathF.Min(phaseT, homeEnd - phaseT) / 4f);
+            float env = edge * edge * (3f - 2f * edge);
+            float loopX = MathF.Sin(phaseT * 0.32f + personalPhase * 0.4f) * anemW * 0.42f * env;
+            float loopY = MathF.Sin(phaseT * 0.64f + personalPhase * 0.6f) * anemH * 0.18f * env;
+            return (homeX + loopX + weaveX * 0.45f, homeY + loopY + weaveY * 0.55f);
+        }
+        if (phaseT < tripOutEnd)
+        {
+            // Leisurely stroll together across the tank to the right reef on a gentle upward arc
+            float s = (phaseT - homeEnd) / tripOutDur;
+            float ease = s * s * (3f - 2f * s);
+            float x = homeX + (destX - homeX) * ease;
+            float y = homeY + (destY - homeY) * ease - MathF.Sin(s * MathF.PI) * arcLift;
+            return (x + weaveX * 0.22f, y + weaveY * 0.5f);
+        }
+        if (phaseT < visitEnd)
+        {
+            // Explore and hover together around the right reef corals
+            float u = (phaseT - tripOutEnd) / visitDur;
+            float env = MathF.Sin(u * MathF.PI);
+            float loopX = MathF.Sin(u * MathF.Tau + personalPhase * 0.5f) * anemW * 0.36f * env;
+            float loopY = MathF.Cos(u * MathF.Tau * 1.5f + personalPhase) * anemH * 0.18f * env;
+            return (destX + loopX + weaveX * 0.3f, destY + loopY + weaveY * 0.55f);
+        }
+        else
+        {
+            // Leisurely stroll home together back to the bottom-left sea anemone
+            float s = Math.Clamp((phaseT - visitEnd) / tripBackDur, 0f, 1f);
+            float ease = s * s * (3f - 2f * s);
+            float x = destX + (homeX - destX) * ease;
+            float y = destY + (homeY - destY) * ease - MathF.Sin(s * MathF.PI) * (arcLift * 0.85f);
+            return (x + weaveX * 0.22f, y + weaveY * 0.5f);
+        }
+    }
+
+    private static void DrawBondedClownfish(
+        Graphics graphics, Matrix scratchMatrix, FishSpriteSet species,
+        Rectangle localBounds, float homeX, float homeY, float destX, float destY,
+        float anemW, float anemH, float arcLift,
+        float widthPx, float time, int scheduleSeed, float pairLagSec, float personalPhase, float offsetY,
+        List<Rectangle>? dirtyRects)
+    {
+        float t = time - pairLagSec;
+        const float dt = 0.08f;
+        var (x, y) = EvaluateClownfishPairPath(t, scheduleSeed, homeX, homeY, destX, destY, anemW, anemH, arcLift, personalPhase, offsetY);
+        var (xNext, yNext) = EvaluateClownfishPairPath(t + dt, scheduleSeed, homeX, homeY, destX, destY, anemW, anemH, arcLift, personalPhase, offsetY);
+        var (xPrev, yPrev) = EvaluateClownfishPairPath(t - dt, scheduleSeed, homeX, homeY, destX, destY, anemW, anemH, arcLift, personalPhase, offsetY);
+
+        float vx = (xNext - xPrev) / (2f * dt);
+        float vy = (yNext - yPrev) / (2f * dt);
+
+        // Determine facing direction cleanly; use slightly wider lookahead when turning so it never flickers
+        bool movesRight = MathF.Abs(vx) > 2.5f
+            ? vx > 0f
+            : (EvaluateClownfishPairPath(t + 0.4f, scheduleSeed, homeX, homeY, destX, destY, anemW, anemH, arcLift, personalPhase, offsetY).x >= x);
+
+        float speedMag = MathF.Sqrt(vx * vx + vy * vy);
+        float pitchDeg = speedMag > 4f
+            ? MathF.Atan2(vy, MathF.Max(14f, MathF.Abs(vx))) * (180f / MathF.PI)
+            : 0f;
+        pitchDeg = Math.Clamp(pitchDeg, -14f, 14f);
+        float swimAngleDeg = movesRight ? pitchDeg : -pitchDeg;
+
+        // Relaxed clownfish waggle that picks up gently on their leisurely stroll
+        float beatsPerSec = speedMag > 25f ? 1.55f : 1.15f;
+        int frameCount = species.FrameCount;
+        int frameIdx = (int)MathF.Floor(time * beatsPerSec * frameCount + personalPhase * 3f) % frameCount;
+        if (frameIdx < 0) frameIdx += frameCount;
+
+        bool flip = species.FacesRight != movesRight;
+        Bitmap bmp = flip ? species.FramesFlipped[frameIdx] : species.Frames[frameIdx];
+
+        float aspect = bmp.Height / (float)Math.Max(1, bmp.Width);
+        float w = widthPx;
+        float h = w * aspect;
+
+        if (MathF.Abs(swimAngleDeg) < 0.1f)
+        {
+            graphics.ResetTransform();
+            graphics.DrawImage(bmp, x - w * 0.5f, y - h * 0.5f, w, h);
+            if (dirtyRects != null)
+                AddClampedRect(dirtyRects, localBounds, x - w * 0.5f - 2f, y - h * 0.5f - 2f, w + 4f, h + 4f);
+        }
+        else
+        {
+            scratchMatrix.Reset();
+            scratchMatrix.Translate(x, y);
+            scratchMatrix.Rotate(swimAngleDeg);
+            graphics.Transform = scratchMatrix;
+            graphics.DrawImage(bmp, -w * 0.5f, -h * 0.5f, w, h);
+            graphics.ResetTransform();
+
+            if (dirtyRects != null)
+            {
+                float rad = MathF.Abs(swimAngleDeg) * (MathF.PI / 180f);
+                float cos = MathF.Cos(rad);
+                float sin = MathF.Sin(rad);
+                float halfW = (w * cos + h * sin) * 0.5f + 3f;
+                float halfH = (w * sin + h * cos) * 0.5f + 3f;
+                AddClampedRect(dirtyRects, localBounds, x - halfW, y - halfH, halfW * 2f, halfH * 2f);
+            }
+        }
+    }
+
     public void DrawBubbles(Graphics graphics, Rectangle viewport, float viewportScale, float time,
         List<Rectangle>? dirtyRects = null)
     {
@@ -812,6 +1041,9 @@ internal sealed class SpriteAtlas
     public int SpeciesCount => _fish.Count;
     public Bitmap ReefLeft { get; }
     public Bitmap ReefRight { get; }
+    public Bitmap[] AnemoneFrames { get; }
+    public FishSpriteSet? Clownfish1 { get; }
+    public FishSpriteSet? Clownfish2 { get; }
 
     private SpriteAtlas()
     {
@@ -831,6 +1063,42 @@ internal sealed class SpriteAtlas
             ?? throw new InvalidDataException("The sprite manifest does not contain a reef section.");
         ReefLeft = LoadBitmapOptimized(reef.Left);
         ReefRight = LoadBitmapOptimized(reef.Right);
+
+        AnemoneFrames = LoadOptionalFrameSequence("Reef/anemone", 24);
+        Clownfish1 = LoadOptionalFishSpecies("clownfish-1", "Fish/clownfish-1", 24, facesRight: true);
+        Clownfish2 = LoadOptionalFishSpecies("clownfish-2", "Fish/clownfish-2", 24, facesRight: false);
+    }
+
+    private Bitmap[] LoadOptionalFrameSequence(string relativeDir, int frameCount)
+    {
+        string normalized = relativeDir.Replace('/', Path.DirectorySeparatorChar);
+        string dirPath = Path.GetFullPath(Path.Combine(RootDirectory, normalized));
+        if (!Directory.Exists(dirPath)) return Array.Empty<Bitmap>();
+
+        var frames = new List<Bitmap>(frameCount);
+        for (int i = 0; i < frameCount; i++)
+        {
+            string rel = Path.Combine(relativeDir, $"frame-{i:00}.png");
+            string full = Path.GetFullPath(Path.Combine(RootDirectory, rel.Replace('/', Path.DirectorySeparatorChar)));
+            if (!File.Exists(full)) break;
+            frames.Add(LoadBitmapOptimized(rel));
+        }
+        return frames.ToArray();
+    }
+
+    private FishSpriteSet? LoadOptionalFishSpecies(string name, string relativeDir, int frameCount, bool facesRight)
+    {
+        Bitmap[] frames = LoadOptionalFrameSequence(relativeDir, frameCount);
+        if (frames.Length == 0) return null;
+
+        var flipped = new Bitmap[frames.Length];
+        for (int i = 0; i < frames.Length; i++)
+        {
+            Bitmap f = (Bitmap)frames[i].Clone();
+            f.RotateFlip(RotateFlipType.RotateNoneFlipX);
+            flipped[i] = f;
+        }
+        return new FishSpriteSet(name, facesRight, 1f, 0.02f, false, frames, flipped);
     }
 
     public FishSpriteSet GetSpecies(int speciesIndex)
