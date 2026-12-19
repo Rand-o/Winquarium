@@ -598,8 +598,9 @@ internal sealed class SharedAquarium
     }
 
     /// <summary>
-    /// Draws the unique red fire shrimp on the rightmost monitor's reef. Called before
-    /// DrawFish so passing fish always swim naturally in front of the shrimp.
+    /// Draws the unique red fire shrimp on the rightmost monitor's reef, along with the
+    /// foreground orange coral and slowly swaying right-reef kelp so the shrimp can crawl
+    /// behind both while passing fish (drawn next) always swim in front.
     /// </summary>
     public void DrawReefCreatures(
         Graphics graphics,
@@ -612,30 +613,49 @@ internal sealed class SharedAquarium
     {
         if (localBounds.Width <= 0 || localBounds.Height <= 0) return;
 
-        bool isRightmost = viewportBounds.Right >= virtualBounds.Right - 2;
-        if (!isRightmost) return;
-
         float rightScale = MathF.Min(1.35f, localBounds.Height * 0.45f / _atlas.ReefRight.Height);
         float rightWidth = _atlas.ReefRight.Width * rightScale;
         float rightHeight = _atlas.ReefRight.Height * rightScale;
+        float reefX = localBounds.Right - rightWidth;
+        float reefY = localBounds.Bottom - rightHeight;
 
-        InterpolationMode prevInterp = graphics.InterpolationMode;
-        PixelOffsetMode prevPixel = graphics.PixelOffsetMode;
-        graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
-        graphics.PixelOffsetMode = PixelOffsetMode.None;
-
-        DrawRedShrimp(graphics, localBounds, rightWidth, rightHeight, viewportScale, time, dirtyRects);
-
-        graphics.InterpolationMode = prevInterp;
-        graphics.PixelOffsetMode = prevPixel;
-
-        // Draw foreground orange coral over the shrimp so he can crawl behind it,
-        // while keeping all passing fish (drawn next) cleanly in front of both.
-        if (_atlas.ReefRightForeground != null)
+        bool isRightmost = viewportBounds.Right >= virtualBounds.Right - 2;
+        if (isRightmost)
         {
-            float drawX = localBounds.Right - rightWidth;
-            float drawY = localBounds.Bottom - rightHeight;
-            graphics.DrawImage(_atlas.ReefRightForeground, drawX, drawY, rightWidth, rightHeight);
+            InterpolationMode prevInterp = graphics.InterpolationMode;
+            PixelOffsetMode prevPixel = graphics.PixelOffsetMode;
+            graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            graphics.PixelOffsetMode = PixelOffsetMode.None;
+
+            DrawRedShrimp(graphics, localBounds, rightWidth, rightHeight, viewportScale, time, dirtyRects);
+
+            graphics.InterpolationMode = prevInterp;
+            graphics.PixelOffsetMode = prevPixel;
+
+            // Draw foreground orange coral over the shrimp so he can crawl behind it,
+            // while keeping all passing fish (drawn next) cleanly in front of both.
+            if (_atlas.ReefRightForeground != null)
+            {
+                graphics.DrawImage(_atlas.ReefRightForeground, reefX, reefY, rightWidth, rightHeight);
+            }
+        }
+
+        // Slowly swaying emerald kelp flora on the right reef (in front of shrimp, behind passing fish)
+        Bitmap[] kelpFrames = _atlas.KelpRightFrames;
+        if (kelpFrames.Length > 0)
+        {
+            int frameIdx = (int)MathF.Floor(time * 0.15f * kelpFrames.Length) % kelpFrames.Length;
+            if (frameIdx < 0) frameIdx += kelpFrames.Length;
+            Bitmap kelpBmp = kelpFrames[frameIdx];
+
+            float kx = reefX + (137f / 640f) * rightWidth;
+            float ky = reefY + (414f / 580f) * rightHeight;
+            float kw = (189f / 640f) * rightWidth;
+            float kh = (166f / 580f) * rightHeight;
+
+            graphics.DrawImage(kelpBmp, kx, ky, kw, kh);
+            if (dirtyRects != null)
+                AddClampedRect(dirtyRects, localBounds, kx - 2f, ky - 2f, kw + 4f, kh + 4f);
         }
     }
 
@@ -1227,6 +1247,7 @@ internal sealed class SpriteAtlas
     public Bitmap ReefLeft { get; }
     public Bitmap ReefRight { get; }
     public Bitmap? ReefRightForeground { get; }
+    public Bitmap[] KelpRightFrames { get; }
     public Bitmap[] AnemoneFrames { get; }
     public FishSpriteSet? Clownfish1 { get; }
     public FishSpriteSet? Clownfish2 { get; }
@@ -1254,7 +1275,7 @@ internal sealed class SpriteAtlas
         string rightFgRel = "Reef/reef-right-fg.png";
         string rightFgFull = Path.GetFullPath(Path.Combine(RootDirectory, rightFgRel.Replace('/', Path.DirectorySeparatorChar)));
         ReefRightForeground = File.Exists(rightFgFull) ? LoadBitmapOptimized(rightFgRel) : null;
-
+        KelpRightFrames = LoadOptionalFrameSequence("Reef/kelp-right", 24);
         AnemoneFrames = LoadOptionalFrameSequence("Reef/anemone", 24);
         Clownfish1 = LoadOptionalFishSpecies("clownfish-1", "Fish/clownfish-1", 24, facesRight: true);
         Clownfish2 = LoadOptionalFishSpecies("clownfish-2", "Fish/clownfish-2", 24, facesRight: false);

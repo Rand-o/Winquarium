@@ -99,20 +99,20 @@ def render_clownfish_frame(base_rgba, phase, faces_right=False, pec_u=(0.24, 0.4
     dx = -np.abs(tail_wave) * 2.8 * tail_w
     dy = tail_wave * 4.8 * tail_w
 
-    # 2. Direct photo pectoral fin flutter (elliptical rowing stroke)
+    # 2. Direct photo pectoral fin flutter (lively clownfish rowing stroke scaled to survive 90s pixelation)
     u0, u1 = pec_u
     v0, v1 = pec_v
     cu, cv = (u0 + u1) * 0.5, (v0 + v1) * 0.5
-    ru, rv = max(0.05, (u1 - u0) * 0.5), max(0.05, (v1 - v0) * 0.5)
+    ru, rv = max(0.06, (u1 - u0) * 0.55), max(0.06, (v1 - v0) * 0.55)
     pec_dist = np.sqrt(((u - cu) / ru) ** 2 + ((v - cv) / rv) ** 2)
-    pec_mask = np.clip(1.0 - pec_dist, 0.0, 1.0) ** 1.35
-    # Hinge at front edge of pectoral fin (u = u0)
-    pec_reach = np.clip((u - u0) / max(0.05, u1 - u0), 0.0, 1.0)
+    pec_mask = np.clip(1.0 - pec_dist, 0.0, 1.0) ** 0.9
+    # Hinge at front edge of pectoral fin (u = u0) so the trailing edge fans out & sweeps cleanly
+    pec_reach = np.clip((u - u0) / max(0.05, u1 - u0), 0.0, 1.0) ** 0.75
     pec_w = pec_mask * pec_reach
 
     pec_phase = phase + 0.9
-    dx += np.sin(pec_phase) * 3.8 * pec_w
-    dy += np.cos(pec_phase) * 3.0 * pec_w
+    dx += np.sin(pec_phase) * 11.5 * pec_w
+    dy += np.cos(pec_phase) * 8.5 * pec_w
 
     src_x = xx - dx
     src_y = yy - dy
@@ -128,8 +128,8 @@ def render_clownfish_frame(base_rgba, phase, faces_right=False, pec_u=(0.24, 0.4
     safe_a = np.where(out_a > 1.0, out_a / 255.0, 1.0)
     out_rgb = np.where(out_a[..., None] > 1.0, warped[..., :3] / safe_a[..., None], 0.0)
 
-    # Subtle 3D tail & pectoral catchlight shading
-    shade = 1.0 + 0.08 * tail_wave * tail_w + 0.10 * np.sin(pec_phase) * pec_w
+    # Clear 3D tail & pectoral fin catchlight shading so the rowing stroke pops even at small pixel scale
+    shade = 1.0 + 0.09 * tail_wave * tail_w + 0.24 * np.sin(pec_phase) * pec_w
     out_rgb = np.clip(out_rgb * shade[..., None], 0.0, 255.0)
 
     out = np.dstack([out_rgb, out_a]).astype(np.uint8)

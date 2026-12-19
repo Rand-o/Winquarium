@@ -278,9 +278,8 @@ def build_right_reef():
     paste_piece(canvas, red_seafan, x=485, y=408, target_h=195, flip_x=True, rotate_deg=15,
                 depth_fade=0.08, sat=1.18, bright=0.96, shadow=True)
 
-    # 5. Emerald kelp flora weaving across the lower-left junction down to the seabed
-    paste_piece(canvas, kelp, x=155, y=428, target_h=175, flip_x=False, rotate_deg=-14,
-                depth_fade=0.10, sat=1.22, bright=0.98, shadow=True)
+    # Note: emerald kelp flora is animated separately in Sprites/Reef/kelp-right/
+    # so it sways slowly in the current and the red shrimp can crawl behind it.
 
     reef_right = apply_win95_reef_style(canvas)
 
@@ -295,9 +294,72 @@ def build_right_reef():
     return reef_right, reef_right_fg
 
 
+def build_right_kelp_frames(num_frames=24):
+    """
+    Generate 24 seamlessly looping Win95 frames of the right reef's emerald kelp
+    slowly swaying in the ocean current, anchored at its bottom base.
+    Returns (frames, bbox_in_reef_640x580) so Scene.cs draws it at the exact reef spot.
+    """
+    from scipy.ndimage import map_coordinates
+
+    W, H = 640, 580
+    kelp = load_cutout('kelp_flora')
+    base_canvas = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    paste_piece(base_canvas, kelp, x=155, y=428, target_h=175, flip_x=False, rotate_deg=-14,
+                depth_fade=0.10, sat=1.22, bright=0.98, shadow=False)
+
+    # Crop to a tight padded sub-rectangle around the kelp so dirty-rect blitting is tiny
+    arr = np.array(base_canvas)
+    ys, xs = np.where(arr[:, :, 3] > 20)
+    x0 = max(0, int(xs.min()) - 22)
+    y0 = max(0, int(ys.min()) - 14)
+    x1 = min(W, int(xs.max()) + 23)
+    y1 = H  # flush to bottom edge of the reef canvas
+    crop = arr[y0:y1, x0:x1].astype(np.float32)
+    ch, cw = crop.shape[:2]
+
+    yy, xx = np.mgrid[0:ch, 0:cw].astype(np.float32)
+    u = xx / max(1.0, float(cw))
+    v = yy / max(1.0, float(ch))  # 0 = top blade tips, 1 = rooted bottom edge
+
+    # Root anchored firmly at the bottom (v >= 0.90), ramping smoothly up to the swaying tips
+    tip_h = np.clip((0.92 - v) / 0.92, 0.0, 1.0)
+    sway_w = tip_h ** 1.55
+
+    a = crop[..., 3:4] / 255.0
+    premul = np.concatenate([crop[..., :3] * a, crop[..., 3:4]], axis=-1)
+
+    frames = []
+    for i in range(num_frames):
+        phase = (i / float(num_frames)) * 2.0 * math.pi
+        wave1 = np.sin(phase + u * 2.1 - v * 2.4)
+        wave2 = np.sin(phase * 2.0 - u * 4.5 + v * 3.8) * 0.30
+        dx = (wave1 * 9.0 + wave2 * 3.5) * sway_w
+        dy = (np.cos(phase + u * 2.6) * 2.0) * sway_w
+
+        src_x = xx - dx
+        src_y = yy - dy
+
+        warped = np.zeros_like(premul)
+        for c in range(4):
+            warped[..., c] = map_coordinates(premul[..., c], [src_y, src_x], order=1, mode='constant', cval=0.0)
+
+        out_a = np.clip(warped[..., 3], 0.0, 255.0)
+        safe_a = np.where(out_a > 1.0, out_a / 255.0, 1.0)
+        out_rgb = np.where(out_a[..., None] > 1.0, warped[..., :3] / safe_a[..., None], 0.0)
+        shimmer = 1.0 + 0.06 * wave1 * sway_w
+        out_rgb = np.clip(out_rgb * shimmer[..., None], 0.0, 255.0)
+
+        out = Image.fromarray(np.dstack([out_rgb, out_a]).astype(np.uint8), 'RGBA')
+        frames.append(apply_win95_reef_style(out))
+
+    return frames, (x0, y0, cw, ch)
+
+
 def main():
     left = build_left_reef()
     right, right_fg = build_right_reef()
+    kelp_frames, kelp_rect = build_right_kelp_frames(24)
 
     out_dirs = [
         os.path.join('Sprites', 'Reef'),
@@ -308,10 +370,15 @@ def main():
         left.save(os.path.join(d, 'reef-left.png'))
         right.save(os.path.join(d, 'reef-right.png'))
         right_fg.save(os.path.join(d, 'reef-right-fg.png'))
+        kelp_dir = os.path.join(d, 'kelp-right')
+        os.makedirs(kelp_dir, exist_ok=True)
+        for idx, kf in enumerate(kelp_frames):
+            kf.save(os.path.join(kelp_dir, f'frame-{idx:02d}.png'))
 
     print(f'Generated reef-left.png     {left.size}')
     print(f'Generated reef-right.png    {right.size}')
     print(f'Generated reef-right-fg.png {right_fg.size}')
+    print(f'Generated kelp-right/ (24)  rect_in_reef={kelp_rect}')
 
 
 if __name__ == '__main__':
