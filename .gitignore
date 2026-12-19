@@ -13,3 +13,6 @@ frames/
 *.png
 docs/superpowers/specs/
 *.deb
+__pycache__/
+AquariumSpriteGenerator/ReefSources/
+AquariumSpriteGenerator/ReefCutouts/

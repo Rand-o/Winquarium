@@ -35,18 +35,18 @@ internal static class Program
             TailCompression: 0.14f,
             BodyFlex: 1.2f,
             SideFin: Fin(
-                pivotX: 102f,
-                pivotY: 67f,
-                maximumAngle: 35f,
+                pivotX: 113f,
+                pivotY: 71f,
+                maximumAngle: 15f,
                 points: new[]
                 {
-                    P(98f, 63f),
-                    P(106f, 59f),
-                    P(116f, 61f),
-                    P(122f, 67f),
-                    P(118f, 75f),
-                    P(108f, 79f),
-                    P(100f, 75f)
+                    P(114f, 65f),
+                    P(106f, 64f),
+                    P(97f, 67f),
+                    P(95f, 73f),
+                    P(99f, 78f),
+                    P(108f, 78f),
+                    P(114f, 75f)
                 })),
 
 
@@ -78,18 +78,18 @@ internal static class Program
             TailCompression: 0.16f,
             BodyFlex: 1.8f,
             SideFin: Fin(
-                pivotX: 122f,
-                pivotY: 102f,
-                maximumAngle: 35f,
+                pivotX: 144f,
+                pivotY: 106f,
+                maximumAngle: 16f,
                 points: new[]
                 {
-                    P(118f, 98f),
-                    P(126f, 94f),
-                    P(136f, 96f),
-                    P(142f, 102f),
-                    P(138f, 110f),
-                    P(128f, 114f),
-                    P(120f, 110f)
+                    P(145f, 100f),
+                    P(138f, 95f),
+                    P(130f, 97f),
+                    P(128f, 106f),
+                    P(131f, 114f),
+                    P(139f, 115f),
+                    P(145f, 112f)
                 })),
 
         new(
@@ -105,18 +105,18 @@ internal static class Program
             TailCompression: 0.15f,
             BodyFlex: 1.2f,
             SideFin: Fin(
-                pivotX: 47f,
-                pivotY: 37f,
-                maximumAngle: 35f,
+                pivotX: 37f,
+                pivotY: 58f,
+                maximumAngle: 16f,
                 points: new[]
                 {
-                    P(43f, 33f),
-                    P(51f, 29f),
-                    P(61f, 31f),
-                    P(67f, 37f),
-                    P(63f, 45f),
-                    P(53f, 49f),
-                    P(45f, 45f)
+                    P(35f, 56f),
+                    P(41f, 51f),
+                    P(47f, 49f),
+                    P(50f, 54f),
+                    P(48f, 60f),
+                    P(42f, 62f),
+                    P(36f, 61f)
                 })),
 
 
@@ -133,19 +133,21 @@ internal static class Program
             TailAmplitude: 7f,
             TailCompression: 0.15f,
             BodyFlex: 1.4f,
-            SideFin: Fin(
-                pivotX: 117f,
-                pivotY: 50f,
-                maximumAngle: 35f,
+            SideFin: TranslucentFin(
+                pivotX: 134f,
+                pivotY: 80f,
+                maximumAngle: 16f,
+                baseColor: new Color32(215, 224, 232, 145),
+                rayColor: new Color32(248, 250, 255, 200),
                 points: new[]
                 {
-                    P(113f, 46f),
-                    P(121f, 42f),
-                    P(131f, 44f),
-                    P(137f, 50f),
-                    P(133f, 58f),
-                    P(123f, 62f),
-                    P(115f, 58f)
+                    P(135f, 76f),
+                    P(127f, 73f),
+                    P(117f, 75f),
+                    P(114f, 82f),
+                    P(119f, 89f),
+                    P(128f, 89f),
+                    P(135f, 85f)
                 })),
 
 
@@ -162,19 +164,21 @@ internal static class Program
             TailAmplitude: 7f,
             TailCompression: 0.15f,
             BodyFlex: 1.3f,
-            SideFin: Fin(
-                pivotX: 110f,
-                pivotY: 65f,
-                maximumAngle: 35f,
+            SideFin: TranslucentFin(
+                pivotX: 130f,
+                pivotY: 73f,
+                maximumAngle: 15f,
+                baseColor: new Color32(246, 226, 155, 140),
+                rayColor: new Color32(255, 245, 200, 195),
                 points: new[]
                 {
-                    P(106f, 61f),
-                    P(114f, 57f),
-                    P(124f, 59f),
-                    P(130f, 65f),
-                    P(126f, 73f),
-                    P(116f, 77f),
-                    P(108f, 73f)
+                    P(131f, 69f),
+                    P(123f, 66f),
+                    P(113f, 69f),
+                    P(111f, 75f),
+                    P(116f, 81f),
+                    P(125f, 81f),
+                    P(131f, 77f)
                 })),
 
 
@@ -191,7 +195,22 @@ internal static class Program
             TailAmplitude: 7f,
             TailCompression: 0.16f,
             BodyFlex: 1.5f,
-            SideFin: null)
+            SideFin: TranslucentFin(
+                pivotX: 52f,
+                pivotY: 53f,
+                maximumAngle: 15f,
+                baseColor: new Color32(195, 232, 236, 145),
+                rayColor: new Color32(238, 250, 252, 205),
+                points: new[]
+                {
+                    P(51f, 49f),
+                    P(58f, 47f),
+                    P(65f, 49f),
+                    P(67f, 54f),
+                    P(64f, 59f),
+                    P(57f, 60f),
+                    P(51f, 57f)
+                }))
     ];
 
     public static int Main(string[] args)
@@ -247,15 +266,7 @@ internal static class Program
             RecreateOutputDirectory(outputDirectory);
 
             Console.WriteLine();
-            Console.WriteLine("Generating retro fish animations...");
-
-            foreach (CreatureDefinition creature in Creatures)
-            {
-                ExportCreature(
-                    source,
-                    creature,
-                    outputDirectory);
-            }
+            Console.WriteLine("Note: Photorealistic fish frames are generated via AquariumSpriteGenerator\\PhotoFishAnimator.py.");
 
             Console.WriteLine();
             Console.WriteLine("Generating reef sprites...");
@@ -309,19 +320,37 @@ internal static class Program
                 extracted.Height,
                 definition.SideFin.Points);
 
-            finLayer = CreateMaskedLayer(
-                extracted,
-                finMask);
+            if (definition.SideFin.SynthesizedBaseColor is Color32 baseColor &&
+                definition.SideFin.SynthesizedRayColor is Color32 rayColor)
+            {
+                /*
+                 * Synthesize a translucent, ray-shaded pectoral fin over the
+                 * intact body so crisp body stripes/spots are never smeared.
+                 */
+                finLayer = CreateSynthesizedFinLayer(
+                    extracted.Width,
+                    extracted.Height,
+                    finMask,
+                    definition.SideFin.Pivot,
+                    baseColor,
+                    rayColor);
+            }
+            else
+            {
+                finLayer = CreateMaskedLayer(
+                    extracted,
+                    finMask);
 
-            /*
-             * Remove the fixed side fin and reconstruct the covered body.
-             * This prevents a stationary duplicate from remaining beneath
-             * the animated fin.
-             */
-            bodyLayer = RemoveFinAndReconstructBody(
-                extracted,
-                finMask,
-                definition.FacesRight);
+                /*
+                 * Remove the fixed side fin and reconstruct the covered body.
+                 * This prevents a stationary duplicate from remaining beneath
+                 * the animated fin.
+                 */
+                bodyLayer = RemoveFinAndReconstructBody(
+                    extracted,
+                    finMask,
+                    definition.FacesRight);
+            }
         }
 
         string creatureDirectory = Path.Combine(
@@ -438,14 +467,14 @@ internal static class Program
             definition.SideFin is not null)
         {
             /*
-             * Pectoral fins beat faster than the body stroke.
-             * 2.5x the base phase gives a quick flutter.
+             * Pectoral fins beat at 2x the body stroke (integer multiple of
+             * 2*pi so the loop wraps seamlessly from the last frame to frame 0).
              */
             DrawFlappingFin(
                 result,
                 fin,
                 definition.SideFin,
-                phase * 2.5f + 0.35f);
+                phase * 2f);
         }
 
         return result;
@@ -473,7 +502,7 @@ internal static class Program
                 result,
                 fin,
                 definition.SideFin,
-                phase + 0.45f);
+                phase * 2f);
         }
 
         return result;
@@ -650,20 +679,17 @@ internal static class Program
         float phase)
     {
         float stroke = MathF.Sin(phase);
-        float cosine = MathF.Cos(phase);
 
         /*
-         * A side fin becomes narrow when it turns edge-on.
+         * 0 = fin tucked flat against the body, 1 = swung outward toward viewer.
+         * In side profile, hinging outward along the vertical gill line
+         * foreshortens horizontal width (scaleX) while keeping height nearly
+         * constant (scaleY) and locking the gill root in place.
          */
-        float scaleX =
-            0.80f +
-            0.20f *
-            MathF.Abs(cosine);
+        float outward = 0.5f - 0.5f * MathF.Cos(phase);
 
-        float scaleY =
-            0.18f +
-            0.82f *
-            MathF.Abs(cosine);
+        float scaleX = 1.0f - 0.42f * outward;
+        float scaleY = 1.0f - 0.10f * outward;
 
         float angleDegrees =
             stroke *
@@ -686,21 +712,22 @@ internal static class Program
         float pivotY =
             definition.Pivot.Y;
 
-        float offsetX =
-            FramePadding +
-            stroke * 2f;
+        float offsetX = FramePadding;
+        float offsetY = FramePadding;
 
-        float offsetY =
-            FramePadding +
-            MathF.Abs(stroke) * 1.5f;
+        float lighting = 1.0f - 0.16f * outward;
 
-        for (int y = 0;
-             y < destination.Height;
-             y++)
+        int centerX = (int)MathF.Round(offsetX + pivotX);
+        int centerY = (int)MathF.Round(offsetY + pivotY);
+        const int searchRadius = 36;
+        int minX = Math.Max(0, centerX - searchRadius);
+        int maxX = Math.Min(destination.Width - 1, centerX + searchRadius);
+        int minY = Math.Max(0, centerY - searchRadius);
+        int maxY = Math.Min(destination.Height - 1, centerY + searchRadius);
+
+        for (int y = minY; y <= maxY; y++)
         {
-            for (int x = 0;
-                 x < destination.Width;
-                 x++)
+            for (int x = minX; x <= maxX; x++)
             {
                 float transformedX =
                     x - offsetX - pivotX;
@@ -709,7 +736,7 @@ internal static class Program
                     y - offsetY - pivotY;
 
                 /*
-                 * Inverse rotation.
+                 * Inverse rotation around the anchored gill root.
                  */
                 float rotatedX =
                     transformedX * cosineAngle +
@@ -738,15 +765,6 @@ internal static class Program
                 {
                     continue;
                 }
-
-                /*
-                 * Slight darkening during the inward stroke helps the
-                 * compressed pose read as the reverse side of the fin.
-                 */
-                float lighting =
-                    0.80f +
-                    0.20f *
-                    MathF.Abs(cosine);
 
                 finPixel = finPixel.WithBrightness(
                     lighting);
@@ -1032,108 +1050,106 @@ internal static class Program
         int y,
         int preferredDirection)
     {
-        for (int distance = 2;
-             distance <= 24;
-             distance++)
+        float sumR = 0f, sumG = 0f, sumB = 0f, sumA = 0f, totalWeight = 0f;
+
+        void SampleDirection(int dx, int dy, int maxDistance, float bias)
         {
-            int preferredX =
-                x +
-                distance *
-                preferredDirection;
-
-            if (preferredX >= 0 &&
-                preferredX < source.Width)
+            for (int distance = 1; distance <= maxDistance; distance++)
             {
-                int position =
-                    y * source.Width +
-                    preferredX;
+                int sx = x + dx * distance;
+                int sy = y + dy * distance;
 
-                Color32 candidate =
-                    source.Get(
-                        preferredX,
-                        y);
+                if (sx < 0 || sx >= source.Width || sy < 0 || sy >= source.Height)
+                    break;
 
-                if (mask[position] < 16 &&
-                    candidate.A >= MinimumVisibleAlpha)
+                int position = sy * source.Width + sx;
+                Color32 candidate = source.Get(sx, sy);
+
+                if (mask[position] < 16 && candidate.A >= MinimumVisibleAlpha)
                 {
-                    return candidate;
-                }
-            }
-
-            int oppositeX =
-                x -
-                distance *
-                preferredDirection;
-
-            if (oppositeX >= 0 &&
-                oppositeX < source.Width)
-            {
-                int position =
-                    y * source.Width +
-                    oppositeX;
-
-                Color32 candidate =
-                    source.Get(
-                        oppositeX,
-                        y);
-
-                if (mask[position] < 16 &&
-                    candidate.A >= MinimumVisibleAlpha)
-                {
-                    return candidate;
+                    float weight = bias / (distance + 0.5f);
+                    sumR += candidate.R * weight;
+                    sumG += candidate.G * weight;
+                    sumB += candidate.B * weight;
+                    sumA += candidate.A * weight;
+                    totalWeight += weight;
+                    break;
                 }
             }
         }
 
-        /*
-         * Vertical fallback for narrow body regions.
-         */
-        for (int distance = 2;
-             distance <= 18;
-             distance++)
+        // Prefer body-side (rearward of gill) and vertical neighbors over gill/cheek side.
+        SampleDirection(-preferredDirection, 0, 28, 1.4f);
+        SampleDirection(0, -1, 22, 1.0f);
+        SampleDirection(0, 1, 22, 1.0f);
+        SampleDirection(preferredDirection, 0, 16, 0.35f);
+
+        if (totalWeight <= 0f)
+            return source.Get(x, y);
+
+        return new Color32(
+            (byte)Math.Clamp((int)MathF.Round(sumR / totalWeight), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(sumG / totalWeight), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(sumB / totalWeight), 0, 255),
+            (byte)Math.Clamp((int)MathF.Round(sumA / totalWeight), 0, 255));
+    }
+
+    private static PixelBuffer CreateSynthesizedFinLayer(
+        int width,
+        int height,
+        byte[] mask,
+        PointF pivot,
+        Color32 baseColor,
+        Color32 rayColor)
+    {
+        PixelBuffer result = new(width, height);
+
+        float maxRadius = 1f;
+        for (int y = 0; y < height; y++)
         {
-            int upperY =
-                y - distance;
-
-            if (upperY >= 0)
+            for (int x = 0; x < width; x++)
             {
-                int position =
-                    upperY * source.Width + x;
-
-                Color32 candidate =
-                    source.Get(
-                        x,
-                        upperY);
-
-                if (mask[position] < 16 &&
-                    candidate.A >= MinimumVisibleAlpha)
-                {
-                    return candidate;
-                }
-            }
-
-            int lowerY =
-                y + distance;
-
-            if (lowerY < source.Height)
-            {
-                int position =
-                    lowerY * source.Width + x;
-
-                Color32 candidate =
-                    source.Get(
-                        x,
-                        lowerY);
-
-                if (mask[position] < 16 &&
-                    candidate.A >= MinimumVisibleAlpha)
-                {
-                    return candidate;
-                }
+                if (mask[y * width + x] < MinimumVisibleAlpha) continue;
+                float dx = x - pivot.X;
+                float dy = y - pivot.Y;
+                float dist = MathF.Sqrt(dx * dx + dy * dy);
+                if (dist > maxRadius) maxRadius = dist;
             }
         }
 
-        return source.Get(x, y);
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                byte maskAlpha = mask[y * width + x];
+                if (maskAlpha < MinimumVisibleAlpha) continue;
+
+                float dx = x - pivot.X;
+                float dy = y - pivot.Y;
+                float dist = MathF.Sqrt(dx * dx + dy * dy);
+                float radial = Math.Clamp(dist / maxRadius, 0f, 1f);
+                float angle = MathF.Atan2(dy, dx);
+
+                // Subtle radial fin rays fanning out from the gill root.
+                float rayWave = 0.5f + 0.5f * MathF.Cos(angle * 22f);
+                float rayStrength = rayWave * rayWave * (0.35f + 0.65f * radial);
+
+                // Denser near the gill root, gently translucent toward the trailing tip.
+                float tipFade = 1.0f - 0.35f * radial * radial;
+                Color32 blended = Color32.Lerp(baseColor, rayColor, rayStrength * 0.75f);
+
+                int finalAlpha = (int)MathF.Round(blended.A * (maskAlpha / 255f) * tipFade);
+                if (finalAlpha < MinimumVisibleAlpha) continue;
+
+                result.Set(x, y, new Color32(
+                    blended.R,
+                    blended.G,
+                    blended.B,
+                    (byte)Math.Clamp(finalAlpha, 0, 255)));
+            }
+        }
+
+        return result;
     }
 
     private static PixelBuffer CreateMaskedLayer(
@@ -1656,15 +1672,45 @@ internal static class Program
 
         Directory.CreateDirectory(directory);
 
+        // Mask out all fish bounding boxes from the source sheet so no fish
+        // are captured inside the left or right reef sprites.
+        PixelBuffer reefSource = source.Clone();
+        const int fishClearMargin = 6;
+        foreach (CreatureDefinition creature in Creatures)
+        {
+            Rectangle b = creature.SourceBounds;
+            int x0 = Math.Max(0, b.Left - fishClearMargin);
+            int y0 = Math.Max(0, b.Top - fishClearMargin);
+            int x1 = Math.Min(reefSource.Width - 1, b.Right + fishClearMargin);
+            int y1 = Math.Min(reefSource.Height - 1, b.Bottom + fishClearMargin);
+
+            for (int y = y0; y <= y1; y++)
+            {
+                for (int x = x0; x <= x1; x++)
+                {
+                    reefSource.Set(x, y, Color32.Transparent);
+                }
+            }
+        }
+
         PixelBuffer left = ExtractSubject(
-            source,
+            reefSource,
             new Rectangle(0, 250, 680, 550),
             ExtractionOptions.Reef);
 
         PixelBuffer right = ExtractSubject(
-            source,
+            reefSource,
             new Rectangle(775, 172, 564, 628),
             ExtractionOptions.Reef);
+
+        // Clear residual watermark text along the very bottom 18 rows of reef-right
+        for (int y = Math.Max(0, right.Height - 18); y < right.Height; y++)
+        {
+            for (int x = 0; x < right.Width; x++)
+            {
+                right.Set(x, y, Color32.Transparent);
+            }
+        }
 
         using Bitmap leftBitmap =
             left.ToBitmap();
@@ -1964,6 +2010,24 @@ internal static class Program
             points);
     }
 
+    private static SideFinDefinition TranslucentFin(
+        float pivotX,
+        float pivotY,
+        float maximumAngle,
+        Color32 baseColor,
+        Color32 rayColor,
+        PointF[] points)
+    {
+        return new SideFinDefinition(
+            new PointF(
+                pivotX,
+                pivotY),
+            maximumAngle,
+            points,
+            baseColor,
+            rayColor);
+    }
+
     private enum AnimationStyle
     {
         NormalFish,
@@ -2029,7 +2093,9 @@ internal static class Program
     private sealed record SideFinDefinition(
         PointF Pivot,
         float MaximumAngle,
-        PointF[] Points);
+        PointF[] Points,
+        Color32? SynthesizedBaseColor = null,
+        Color32? SynthesizedRayColor = null);
 
     private struct Color32
     {
@@ -2037,6 +2103,14 @@ internal static class Program
         public byte G;
         public byte R;
         public byte A;
+
+        public Color32(byte r, byte g, byte b, byte a)
+        {
+            R = r;
+            G = g;
+            B = b;
+            A = a;
+        }
 
         public static Color32 Transparent =>
             new()

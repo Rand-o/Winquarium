@@ -197,7 +197,6 @@ public class ScreensaverForm : Form
         SetStyle(
             ControlStyles.UserPaint |
             ControlStyles.AllPaintingInWmPaint |
-            ControlStyles.OptimizedDoubleBuffer |
             ControlStyles.Opaque |
             ControlStyles.ResizeRedraw,
             true);
@@ -447,8 +446,8 @@ public class ScreensaverForm : Form
     {
         graphics.CompositingMode = CompositingMode.SourceOver;
         graphics.CompositingQuality = CompositingQuality.HighSpeed;
-        graphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
-        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        graphics.InterpolationMode = InterpolationMode.Bilinear;
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
         graphics.SmoothingMode = SmoothingMode.None;
     }
 
@@ -578,15 +577,21 @@ public class ScreensaverForm : Form
 
         /*
          * The frame is opaque and covers the entire client area.
-         * Copy it directly without first exposing a black intermediate image.
+         * Copy it directly 1:1 without DPI scaling or a black intermediate clear.
          */
         e.Graphics.CompositingMode =
             CompositingMode.SourceCopy;
+        e.Graphics.CompositingQuality =
+            CompositingQuality.HighSpeed;
+        e.Graphics.InterpolationMode =
+            InterpolationMode.NearestNeighbor;
 
-        e.Graphics.DrawImageUnscaled(
+        e.Graphics.DrawImage(
             completedFrame,
             0,
-            0);
+            0,
+            completedFrame.Width,
+            completedFrame.Height);
     }
 
     protected override void WndProc(ref Message m)
@@ -785,8 +790,8 @@ public class PreviewForm : Form
         _backBuffer = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppPArgb);
         _backGraphics = Graphics.FromImage(_backBuffer);
         _backGraphics.CompositingQuality = CompositingQuality.HighSpeed;
-        _backGraphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
-        _backGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        _backGraphics.InterpolationMode = InterpolationMode.Bilinear;
+        _backGraphics.PixelOffsetMode = PixelOffsetMode.Half;
         _backGraphics.SmoothingMode = SmoothingMode.None;
 
         _renderTimer = new System.Windows.Forms.Timer { Interval = 33 };
@@ -805,13 +810,16 @@ public class PreviewForm : Form
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        e.Graphics.Clear(Color.Black);
-
-        if (_scene == null || _backGraphics == null || _backBuffer == null) return;
+        if (_scene == null || _backGraphics == null || _backBuffer == null)
+        {
+            e.Graphics.Clear(Color.Black);
+            return;
+        }
         _scene.Update(1.0 / 30.0);
         _scene.Draw(_backGraphics, ClientSize);
-        e.Graphics.CompositingMode = CompositingMode.SourceOver;
-        e.Graphics.DrawImageUnscaled(_backBuffer, 0, 0);
+        e.Graphics.CompositingMode = CompositingMode.SourceCopy;
+        e.Graphics.CompositingQuality = CompositingQuality.HighSpeed;
+        e.Graphics.DrawImage(_backBuffer, 0, 0, _backBuffer.Width, _backBuffer.Height);
     }
 
     protected override void OnSizeChanged(EventArgs e)
@@ -836,8 +844,8 @@ public class PreviewForm : Form
         _backBuffer = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppPArgb);
         _backGraphics = Graphics.FromImage(_backBuffer);
         _backGraphics.CompositingQuality = CompositingQuality.HighSpeed;
-        _backGraphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
-        _backGraphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        _backGraphics.InterpolationMode = InterpolationMode.Bilinear;
+        _backGraphics.PixelOffsetMode = PixelOffsetMode.Half;
         _backGraphics.SmoothingMode = SmoothingMode.None;
 
         _scene = new Scene(42, new SettingsData {

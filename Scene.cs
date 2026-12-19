@@ -31,6 +31,7 @@ public sealed class Scene : IDisposable
     // Per-scene static background cache (water gradient + reefs).
     private Bitmap? _staticBackground;
     private Size _staticBackgroundSize;
+    private readonly Matrix _scratchMatrix = new();
 
     private bool _disposed;
 
@@ -113,23 +114,17 @@ public sealed class Scene : IDisposable
         graphics.ResetClip();
 
         graphics.CompositingQuality = CompositingQuality.HighSpeed;
-        graphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
-        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        graphics.InterpolationMode = InterpolationMode.Bilinear;
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
         graphics.SmoothingMode = SmoothingMode.None;
-
-        /*
-         * Always begin with an opaque black frame. This is an inexpensive
-         * safety guarantee even if an asset contains unexpected transparency.
-         */
-        graphics.CompositingMode = CompositingMode.SourceCopy;
-        graphics.Clear(Color.Black);
 
         EnsureStaticBackground(clientSize);
 
         /*
-         * The cached bitmap is now guaranteed opaque, so it may replace the
-         * complete back buffer. DrawImageUnscaled ignores interpolation mode.
+         * The cached bitmap is guaranteed opaque and covers the full client
+         * area, so SourceCopy overwrites every pixel without a separate Clear.
          */
+        graphics.CompositingMode = CompositingMode.SourceCopy;
         graphics.DrawImageUnscaled(_staticBackground!, 0, 0);
 
         graphics.CompositingMode = CompositingMode.SourceOver;
@@ -141,26 +136,15 @@ public sealed class Scene : IDisposable
 
         if (_localScene)
         {
-            // Simple path: no viewport transform needed
-            _world.DrawFish(graphics, virtualBounds, viewportBounds, alpha: 1.0f);
+            _world.DrawFish(graphics, virtualBounds, viewportBounds, _scratchMatrix, offsetX: 0f, offsetY: 0f, alpha: 1.0f);
             _world.DrawBubbles(graphics, new Rectangle(0, 0, clientSize.Width, clientSize.Height), viewportScale, time);
         }
         else
         {
-            // Multi-monitor path: translate into virtual-desktop coords for fish
-            GraphicsState state = graphics.Save();
-            try
-            {
-                graphics.SetClip(new Rectangle(0, 0, clientSize.Width, clientSize.Height), CombineMode.Replace);
-                graphics.TranslateTransform(-viewportBounds.Left, -viewportBounds.Top, MatrixOrder.Append);
-
-                // Fish use virtual-desktop coords (shared across monitors)
-                _world.DrawFish(graphics, virtualBounds, viewportBounds, alpha: 1.0f);
-            }
-            finally
-            {
-                graphics.Restore(state);
-            }
+            // Multi-monitor path: apply viewport translation directly without Graphics.Save/Restore allocations
+            _world.DrawFish(graphics, virtualBounds, viewportBounds, _scratchMatrix,
+                offsetX: -viewportBounds.Left, offsetY: -viewportBounds.Top, alpha: 1.0f);
+            graphics.ResetTransform();
 
             // Bubbles use client-local coords (0,0) to (clientSize) — per-screen, like reefs
             _world.DrawBubbles(graphics, new Rectangle(0, 0, clientSize.Width, clientSize.Height), viewportScale, time);
@@ -234,6 +218,7 @@ public sealed class Scene : IDisposable
         _disposed = true;
         _staticBackground?.Dispose();
         _staticBackground = null;
+        _scratchMatrix.Dispose();
     }
 }
 
@@ -244,6 +229,7 @@ internal sealed class SharedAquarium
     private float _currSimTime;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
+    private readonly SpriteAtlas _atlas;
     private readonly FishActor[] _fish;
     private readonly BubbleEmitter[] _bubbleEmitters;
     private readonly float _swimAngleRad;
@@ -251,6 +237,7 @@ internal sealed class SharedAquarium
     public SharedAquarium(int seed, SettingsData settings)
     {
         SpriteAtlas atlas = SpriteAtlas.Instance;
+        _atlas = atlas;
         var random = new Random(seed);
         _swimAngleRad = MathF.PI / 180f * Math.Clamp(settings.SwimAngle, SettingsData.SwimAngleMin, SettingsData.SwimAngleMax);
 
@@ -322,8 +309,9 @@ internal sealed class SharedAquarium
 
     public float GetCurrentTime() => _currSimTime;
 
-    /// <summary>Draw fish only — called in virtual-desktop translated coords.</summary>
-    public void DrawFish(Graphics graphics, Rectangle virtualBounds, Rectangle viewportBounds, float alpha)
+    /// <summary>Draw fish only — applies viewport offset and frustum culling without GraphicsState allocations.</summary>
+    public void DrawFish(Graphics graphics, Rectangle virtualBounds, Rectangle viewportBounds,
+        Matrix scratchMatrix, float offsetX, float offsetY, float alpha)
     {
         float prevSimTime, currSimTime;
         lock (_advanceLock)
@@ -336,8 +324,7 @@ internal sealed class SharedAquarium
         float viewportHeight = viewportBounds.Height;
         float viewportScale = Math.Clamp(viewportHeight / 1080f, 0.5f, 3.0f);
 
-        DrawFishLayer(graphics, virtualBounds, viewportScale, time, rearLayer: true);
-        DrawFishLayer(graphics, virtualBounds, viewportScale, time, rearLayer: false);
+        DrawFishLayer(graphics, virtualBounds, viewportBounds, scratchMatrix, offsetX, offsetY, viewportScale, time);
     }
 
     // ── Public static background drawing methods ──
@@ -368,9 +355,8 @@ internal sealed class SharedAquarium
 
     private static void DrawCornerReefs(Graphics graphics, SpriteAtlas atlas, RectangleF worldBounds)
     {
-        // Reduced from 49/47% to 38/36%, cap from 1.35 to 1.15.
-        float leftScale = MathF.Min(1.15f, worldBounds.Height * 0.38f / atlas.ReefLeft.Height);
-        float rightScale = MathF.Min(1.15f, worldBounds.Height * 0.36f / atlas.ReefRight.Height);
+        float leftScale = MathF.Min(1.35f, worldBounds.Height * 0.47f / atlas.ReefLeft.Height);
+        float rightScale = MathF.Min(1.35f, worldBounds.Height * 0.45f / atlas.ReefRight.Height);
 
         float leftWidth = atlas.ReefLeft.Width * leftScale;
         float leftHeight = atlas.ReefLeft.Height * leftScale;
@@ -387,13 +373,19 @@ internal sealed class SharedAquarium
         graphics.DrawImage(atlas.ReefRight, rightDestination);
     }
 
-    private void DrawFishLayer(Graphics graphics, Rectangle world, float viewportScale, float time, bool rearLayer)
+    private void DrawFishLayer(Graphics graphics, Rectangle world, Rectangle viewportBounds,
+        Matrix scratchMatrix, float offsetX, float offsetY, float viewportScale, float time)
     {
-        // Fish array is pre-sorted by depth — draw directly without LINQ.
-        foreach (FishActor fish in _fish)
+        float vpLeft = viewportBounds.Left;
+        float vpRight = viewportBounds.Right;
+        float vpTop = viewportBounds.Top;
+        float vpBottom = viewportBounds.Bottom;
+        bool transformDirty = false;
+
+        // Fish array is pre-sorted by depth ascending — single pass draws back-to-front.
+        for (int i = 0; i < _fish.Length; i++)
         {
-            bool isRear = fish.Depth < 0.42f;
-            if (isRear != rearLayer) continue;
+            ref readonly FishActor fish = ref _fish[i];
 
             float cycleTime = PositiveModulo(time - fish.EntryOffset, fish.CyclePeriod);
             if (cycleTime >= fish.SwimDuration) continue;
@@ -425,25 +417,60 @@ internal sealed class SharedAquarium
             float x = world.Left + normalizedX * world.Width;
             float y = world.Top + (baseY + bob + yAngle) * world.Height;
 
-            // Size formula anchored to 1080p — uses precomputed TargetWidthAt1080p
+            // Size formula anchored to 1080p — uses precomputed TargetWidthAt1080p and AspectRatio
             float depthScale = 0.84f + fish.Depth * 0.30f;
             float width = fish.TargetWidthAt1080p * viewportScale * fish.Scale * depthScale;
+            float height = width * fish.AspectRatio;
 
-            // Frame selection — uses cached Species reference and FrameCount
-            float framePosition = time * fish.TailBeatsPerSecond * fish.Species.FrameCount
-                                + fish.Phase / MathF.Tau * fish.Species.FrameCount;
-            int frame0 = (int)MathF.Floor(framePosition) % fish.Species.FrameCount;
-            if (frame0 < 0) frame0 += fish.Species.FrameCount;
-            Bitmap sprite0 = fish.Species.Frames[frame0];
+            // Frustum cull against this monitor's viewport (conservative rotated radius)
+            float halfExtent = (width + height) * 0.5f;
+            if (x + halfExtent < vpLeft || x - halfExtent > vpRight ||
+                y + halfExtent < vpTop || y - halfExtent > vpBottom)
+            {
+                continue;
+            }
 
-            // Aspect ratio precomputed — but re-verify with actual frame (frames may differ slightly)
-            float height = width * sprite0.Height / (float)Math.Max(1, sprite0.Width);
+            // Frame selection — uses cached Species reference and pre-flipped frames
+            int frameCount = fish.Species.FrameCount;
+            float framePosition = time * fish.TailBeatsPerSecond * frameCount
+                                + fish.Phase / MathF.Tau * frameCount;
+            int frame0 = (int)MathF.Floor(framePosition) % frameCount;
+            if (frame0 < 0) frame0 += frameCount;
+
             bool flipHorizontally = fish.FacesRight != movesRight;
+            Bitmap sprite0 = flipHorizontally
+                ? fish.Species.FramesFlipped[frame0]
+                : fish.Species.Frames[frame0];
 
             // Swim angle: use the configured global swim angle, clamped by yDrift direction
-            float swimAngle = MathF.Sign(yDrift) * _swimAngleRad * MathF.Min(MathF.Abs(yDrift), 1.0f);
+            float swimAngleDeg = MathF.Sign(yDrift) * (_swimAngleRad * (180f / MathF.PI)) * MathF.Min(MathF.Abs(yDrift), 1.0f);
 
-            DrawFishFast(graphics, sprite0, x, y, width, height, flipHorizontally, swimAngle);
+            float drawX = x + offsetX;
+            float drawY = y + offsetY;
+
+            if (MathF.Abs(swimAngleDeg) < 0.05f)
+            {
+                if (transformDirty)
+                {
+                    graphics.ResetTransform();
+                    transformDirty = false;
+                }
+                graphics.DrawImage(sprite0, drawX - width * 0.5f, drawY - height * 0.5f, width, height);
+            }
+            else
+            {
+                scratchMatrix.Reset();
+                scratchMatrix.Translate(drawX, drawY);
+                scratchMatrix.Rotate(swimAngleDeg);
+                graphics.Transform = scratchMatrix;
+                transformDirty = true;
+                graphics.DrawImage(sprite0, -width * 0.5f, -height * 0.5f, width, height);
+            }
+        }
+
+        if (transformDirty)
+        {
+            graphics.ResetTransform();
         }
     }
 
@@ -502,52 +529,10 @@ internal sealed class SharedAquarium
         }
     }
 
-    private static void DrawBubble(Graphics graphics, float x, float y, float diameter)
+    private void DrawBubble(Graphics graphics, float x, float y, float diameter)
     {
-        Bitmap sprite = SpriteAtlas.Instance.GetBubbleForDiameter(diameter);
-
-        /*
-         * Draw the bubble sprite stretched into a destination rectangle.
-         * Avoid TranslateTransform/ScaleTransform entirely — those were
-         * causing the bubble to render at the wrong screen position
-         * (transform order issue with DrawImage(Image, Rectangle)).
-         */
+        Bitmap sprite = _atlas.GetBubbleForDiameter(diameter);
         graphics.DrawImage(sprite, x - diameter * 0.5f, y - diameter * 0.5f, diameter, diameter);
-    }
-
-    // Shared ImageAttributes/ColorMatrix — avoids per-frame GC allocation.
-    // DrawImage copies the matrix values internally so this is safe on a single UI thread.
-    private static readonly ImageAttributes s_fishImageAttributes = new();
-    private static readonly ColorMatrix s_fishColorMatrix = new();
-
-    /// <summary>Fast path for the common case: full opacity, full brightness.</summary>
-    private static void DrawFish(Graphics graphics, Bitmap sprite, float centerX, float centerY,
-        float width, float height, bool flipHorizontally, float brightness, float opacity, float angle)
-    {
-        // Current caller always passes brightness=1f, opacity=1f — use the fast path directly.
-        // The general parameters are kept for API compatibility if future features need them.
-        DrawFishFast(graphics, sprite, centerX, centerY, width, height, flipHorizontally, angle);
-    }
-
-    private static void DrawFishFast(Graphics graphics, Bitmap sprite, float centerX, float centerY,
-        float width, float height, bool flipHorizontally, float angle)
-    {
-        // Fast path: no transform needed — single DrawImage, no Save/Restore
-        if (angle == 0f && !flipHorizontally)
-        {
-            graphics.DrawImage(sprite, centerX - width * 0.5f, centerY - height * 0.5f, width, height);
-            return;
-        }
-
-        GraphicsState state = graphics.Save();
-        try
-        {
-            graphics.TranslateTransform(centerX, centerY);
-            if (angle != 0f) graphics.RotateTransform(angle * 180f / MathF.PI);
-            if (flipHorizontally) graphics.ScaleTransform(-1f, 1f);
-            graphics.DrawImage(sprite, new RectangleF(-width * 0.5f, -height * 0.5f, width, height));
-        }
-        finally { graphics.Restore(state); }
     }
 
     private static float PositiveModulo(float value, float modulus)
@@ -776,19 +761,26 @@ internal sealed class SpriteAtlas
 
             int frameCount = Math.Max(1, entry.Frames);
             var frames = new Bitmap[frameCount];
+            var framesFlipped = new Bitmap[frameCount];
 
-            // Load frames sequentially per-species (I/O bound, sequential is fine on SSD)
+            // Load frames sequentially per-species and pre-generate horizontally flipped copies
+            // so runtime rendering never needs ScaleTransform(-1, 1).
             for (int frame = 0; frame < frameCount; frame++)
             {
                 string relativePath = Path.Combine(entry.Directory, $"frame-{frame:00}.png");
-                frames[frame] = LoadBitmapOptimized(relativePath);
+                Bitmap bmp = LoadBitmapOptimized(relativePath);
+                frames[frame] = bmp;
+
+                Bitmap flipped = (Bitmap)bmp.Clone();
+                flipped.RotateFlip(RotateFlipType.RotateNoneFlipX);
+                framesFlipped[frame] = flipped;
             }
 
             float nominalScale = entry.NominalScale > 0f ? Math.Clamp(entry.NominalScale, 0.25f, 10f) : 1f;
             float speed = entry.Speed > 0f ? Math.Clamp(entry.Speed, 0.002f, 0.15f) : 0.02f;
             bool isStingray = string.Equals(entry.Movement, "stingray", StringComparison.OrdinalIgnoreCase);
 
-            loadedSpecies[i] = new FishSpriteSet(entry.Name, entry.FacesRight, nominalScale, speed, isStingray, frames);
+            loadedSpecies[i] = new FishSpriteSet(entry.Name, entry.FacesRight, nominalScale, speed, isStingray, frames, framesFlipped);
         });
 
         foreach (var species in loadedSpecies)
@@ -911,12 +903,13 @@ internal sealed class FishSpriteSet
     public float NominalScale { get; }
     public float Speed { get; }
     public bool IsStingray { get; }
-    public IReadOnlyList<Bitmap> Frames { get; }
-    public int FrameCount => Frames.Count;
+    public Bitmap[] Frames { get; }
+    public Bitmap[] FramesFlipped { get; }
+    public int FrameCount => Frames.Length;
 
-    public FishSpriteSet(string name, bool facesRight, float nominalScale, float speed, bool isStingray, IReadOnlyList<Bitmap> frames)
+    public FishSpriteSet(string name, bool facesRight, float nominalScale, float speed, bool isStingray, Bitmap[] frames, Bitmap[] framesFlipped)
     {
         Name = name; FacesRight = facesRight; NominalScale = nominalScale;
-        Speed = speed; IsStingray = isStingray; Frames = frames;
+        Speed = speed; IsStingray = isStingray; Frames = frames; FramesFlipped = framesFlipped;
     }
 }
