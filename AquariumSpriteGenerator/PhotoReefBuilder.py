@@ -258,11 +258,23 @@ def build_right_reef():
     paste_piece(canvas, flynn, x=135, y=212, target_h=420, flip_x=True, rotate_deg=-4,
                 depth_fade=0.04, sat=1.14, bright=1.04, shadow=True)
 
-    # 4. Sunlit elkhorn coral (kept cleanly inside left edge), fiery soft coral & lower sea fan
+    # 4. Sunlit elkhorn coral (kept cleanly inside left edge), rooted fiery soft coral colony & lower sea fan
     paste_piece(canvas, elkhorn, x=46, y=456, target_h=152, flip_x=True, rotate_deg=-6,
                 depth_fade=0.08, sat=1.04, bright=0.95, shadow=True)
+
+    # Foreground orange soft coral colony: upper crown + lower rooted base overlapping its stub
+    # so it reads as one continuous orange coral tree growing straight up from the seabed (y=580)
+    fg_mask_canvas = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     paste_piece(canvas, soft_coral, x=395, y=322, target_h=165, flip_x=False, rotate_deg=-8,
                 depth_fade=0.03, sat=1.22, bright=1.00, shadow=True)
+    paste_piece(canvas, soft_coral, x=388, y=434, target_h=162, flip_x=True, rotate_deg=5,
+                depth_fade=0.05, sat=1.20, bright=0.94, shadow=True)
+
+    paste_piece(fg_mask_canvas, soft_coral, x=395, y=322, target_h=165, flip_x=False, rotate_deg=-8,
+                depth_fade=0.03, sat=1.22, bright=1.00, shadow=False)
+    paste_piece(fg_mask_canvas, soft_coral, x=388, y=434, target_h=162, flip_x=True, rotate_deg=5,
+                depth_fade=0.05, sat=1.20, bright=0.94, shadow=False)
+
     paste_piece(canvas, red_seafan, x=485, y=408, target_h=195, flip_x=True, rotate_deg=15,
                 depth_fade=0.08, sat=1.18, bright=0.96, shadow=True)
 
@@ -270,12 +282,22 @@ def build_right_reef():
     paste_piece(canvas, kelp, x=155, y=428, target_h=175, flip_x=False, rotate_deg=-14,
                 depth_fade=0.10, sat=1.22, bright=0.98, shadow=True)
 
-    return apply_win95_reef_style(canvas)
+    reef_right = apply_win95_reef_style(canvas)
+
+    # Build pixel-exact foreground overlay from reef_right using the soft coral colony's 2x2 grid mask
+    rr_arr = np.array(reef_right)
+    mask_small = fg_mask_canvas.resize((W // 2, H // 2), Image.BILINEAR)
+    mask_grid = np.array(mask_small.resize((W, H), Image.NEAREST))[:, :, 3]
+    fg_arr = rr_arr.copy()
+    fg_arr[:, :, 3] = np.where(mask_grid > 110, rr_arr[:, :, 3], 0)
+    reef_right_fg = Image.fromarray(fg_arr, 'RGBA')
+
+    return reef_right, reef_right_fg
 
 
 def main():
     left = build_left_reef()
-    right = build_right_reef()
+    right, right_fg = build_right_reef()
 
     out_dirs = [
         os.path.join('Sprites', 'Reef'),
@@ -285,9 +307,11 @@ def main():
         os.makedirs(d, exist_ok=True)
         left.save(os.path.join(d, 'reef-left.png'))
         right.save(os.path.join(d, 'reef-right.png'))
+        right_fg.save(os.path.join(d, 'reef-right-fg.png'))
 
-    print(f'Generated reef-left.png  {left.size}')
-    print(f'Generated reef-right.png {right.size}')
+    print(f'Generated reef-left.png     {left.size}')
+    print(f'Generated reef-right.png    {right.size}')
+    print(f'Generated reef-right-fg.png {right_fg.size}')
 
 
 if __name__ == '__main__':

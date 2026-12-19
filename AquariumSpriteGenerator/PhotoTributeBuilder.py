@@ -136,14 +136,104 @@ def render_clownfish_frame(base_rgba, phase, faces_right=False, pec_u=(0.24, 0.4
     if faces_right:
         out = out[:, ::-1, :]
 
-    return apply_win95_sprite_style(out, pixel_scale=0.62)
+    # True 90s chunky pixelation at actual display scale (~66 logical Win95 pixels wide)
+    return apply_win95_sprite_style(out, pixel_scale=0.32)
+
+
+def render_shrimp_frame(base_rgba, phase, walking=False):
+    """
+    Generate one seamlessly looping Win95 frame for the red fire shrimp (faces LEFT).
+    - All 3 groups of long white tendrils/antennae continuously wave and flick in the current.
+    - When walking=True, the spindly walking legs below the carapace cycle through a
+      crustacean metachronal stepping gait with a subtle body bob.
+    """
+    h, w = base_rgba.shape[:2]
+    pad_x, pad_y = 20, 20
+    H, W = h + pad_y * 2, w + pad_x * 2
+
+    padded = np.zeros((H, W, 4), dtype=np.float32)
+    padded[pad_y:pad_y + h, pad_x:pad_x + w] = base_rgba.astype(np.float32)
+
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    u = (xx - pad_x) / max(1.0, float(w))  # 0 = far left antenna tip, 1 = far right tail/antenna tip
+    v = (yy - pad_y) / max(1.0, float(h))  # 0 = top antenna tip, 1 = bottom leg tip
+
+    dx = np.zeros((H, W), dtype=np.float32)
+    dy = np.zeros((H, W), dtype=np.float32)
+
+    # 1. Forward-left long white antennae (u < 0.37, v in [0.32, 0.72])
+    fwd_reach = np.clip((0.37 - u) / 0.37, 0.0, 1.0)
+    fwd_v_mask = np.clip((v - 0.30) / 0.08, 0.0, 1.0) * np.clip((0.74 - v) / 0.08, 0.0, 1.0)
+    fwd_w = (fwd_reach ** 1.35) * fwd_v_mask
+    fwd_wave = np.sin(phase - fwd_reach * 3.0) + 0.35 * np.sin(phase * 2.0 - fwd_reach * 5.0)
+    dy += fwd_wave * 6.5 * fwd_w
+    dx += np.cos(phase - fwd_reach * 2.4) * 2.2 * fwd_w
+
+    # 2. Upward V-shaped white antennae (v < 0.40, u in [0.16, 0.46])
+    up_reach = np.clip((0.40 - v) / 0.40, 0.0, 1.0)
+    up_u_mask = np.clip((u - 0.14) / 0.08, 0.0, 1.0) * np.clip((0.48 - u) / 0.06, 0.0, 1.0)
+    up_w = (up_reach ** 1.35) * up_u_mask
+    # Give left and right upward tendrils slightly different phase so they flick independently
+    up_split = np.where(u < 0.36, 0.0, 1.7)
+    up_wave = np.sin(phase + up_split - up_reach * 2.8) + 0.35 * np.sin(phase * 2.0 + up_split)
+    dx += up_wave * 6.0 * up_w
+    dy += np.cos(phase + up_split) * 1.8 * up_w
+
+    # 3. Long trailing rear-right white antenna (u > 0.66, sweeping right past the tail)
+    # Exclude the red tail itself (which sits lower at v > 0.72 for u in 0.66..0.85)
+    rear_reach = np.clip((u - 0.66) / 0.34, 0.0, 1.0)
+    rear_band = np.clip((0.86 - v) / 0.12, 0.0, 1.0) * np.clip((v - 0.50) / 0.08, 0.0, 1.0)
+    # Keep the red body/tail steady; only wave the bright white antenna pixels or tips past u > 0.84
+    r_ch, g_ch, b_ch = padded[..., 0], padded[..., 1], padded[..., 2]
+    is_white_ant = np.clip((b_ch - 120.0) / 60.0, 0.0, 1.0)
+    rear_w = (rear_reach ** 1.3) * rear_band * np.maximum(is_white_ant, np.clip((u - 0.84) / 0.05, 0.0, 1.0))
+    rear_wave = np.sin(phase + 1.1 - rear_reach * 3.2) + 0.3 * np.sin(phase * 2.0 + 0.4)
+    dy += rear_wave * 6.0 * rear_w
+    dx += np.cos(phase + 1.1) * 1.6 * rear_w
+
+    # 4. Walking legs (below the carapace underside line) — ONLY animated when walking=True
+    if walking:
+        v_belly = 0.55 + 0.42 * np.clip(u - 0.36, 0.0, 0.40)
+        leg_depth = np.clip((v - v_belly) / 0.34, 0.0, 1.0)
+        leg_u_mask = np.clip((u - 0.26) / 0.05, 0.0, 1.0) * np.clip((0.77 - u) / 0.05, 0.0, 1.0)
+        leg_w = (leg_depth ** 1.15) * leg_u_mask
+
+        # Metachronal stepping wave: adjacent legs stride out of phase, lifting on forward swing
+        stride_phase = phase * 2.0 + u * 22.0
+        dx += np.sin(stride_phase) * 5.2 * leg_w
+        dy += -np.maximum(0.0, np.cos(stride_phase)) * 3.8 * leg_w
+
+        # Gentle crustacean body bob while scuttling
+        dy += np.sin(phase * 2.0) * 1.1 * (1.0 - leg_w)
+
+    src_x = xx - dx
+    src_y = yy - dy
+
+    a = padded[..., 3:4] / 255.0
+    premul = np.concatenate([padded[..., :3] * a, padded[..., 3:4]], axis=-1)
+
+    warped = np.zeros_like(premul)
+    for c in range(4):
+        warped[..., c] = map_coordinates(premul[..., c], [src_y, src_x], order=1, mode='constant', cval=0.0)
+
+    out_a = np.clip(warped[..., 3], 0.0, 255.0)
+    safe_a = np.where(out_a > 1.0, out_a / 255.0, 1.0)
+    out_rgb = np.where(out_a[..., None] > 1.0, warped[..., :3] / safe_a[..., None], 0.0)
+
+    out = np.dstack([out_rgb, out_a]).astype(np.uint8)
+    # Chunky Win95 pixel scale (~110 logical pixels wide) so hair-thin tendrils remain crisp & continuous
+    return apply_win95_sprite_style(out, pixel_scale=0.45)
+
+
+def save_reef_frame(name, frame_idx, img):
+    for root in ['Sprites', os.path.join('AquariumSpriteGenerator', 'Sprites')]:
+        out_dir = os.path.join(root, 'Reef', name)
+        os.makedirs(out_dir, exist_ok=True)
+        img.save(os.path.join(out_dir, f'frame-{frame_idx:02d}.png'))
 
 
 def save_anemone_frame(img, frame_idx):
-    for root in ['Sprites', os.path.join('AquariumSpriteGenerator', 'Sprites')]:
-        out_dir = os.path.join(root, 'Reef', 'anemone')
-        os.makedirs(out_dir, exist_ok=True)
-        img.save(os.path.join(out_dir, f'frame-{frame_idx:02d}.png'))
+    save_reef_frame('anemone', frame_idx, img)
 
 
 def main():
@@ -173,6 +263,19 @@ def main():
         im = render_clownfish_frame(c2_base, phase, faces_right=False, pec_u=(0.20, 0.44), pec_v=(0.26, 0.74))
         save_fish_frame('clownfish-2', i, im)
     print(f'Generated {NUM_FRAMES} swimming frames: Fish/clownfish-2   {im.size}')
+
+    # 4. Red Fire Shrimp (faces LEFT in base photo) — idle (waving tendrils) & walking (legs + tendrils)
+    shrimp_pil = Image.open('AquariumSpriteGenerator/PhotoBases/red-shrimp.png').convert('RGBA')
+    if shrimp_pil.width > 220:
+        shrimp_pil = shrimp_pil.resize((220, max(1, int(round(shrimp_pil.height * 220 / shrimp_pil.width)))), Image.LANCZOS)
+    shrimp_base = np.array(shrimp_pil)
+    for i in range(NUM_FRAMES):
+        phase = (i / float(NUM_FRAMES)) * 2.0 * math.pi
+        im_idle = render_shrimp_frame(shrimp_base, phase, walking=False)
+        save_reef_frame('shrimp-idle', i, im_idle)
+        im_walk = render_shrimp_frame(shrimp_base, phase, walking=True)
+        save_reef_frame('shrimp-walk', i, im_walk)
+    print(f'Generated {NUM_FRAMES} idle/walk frames: Reef/shrimp-*     {im_idle.size}')
 
 
 if __name__ == '__main__':
